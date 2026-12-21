@@ -1,4 +1,4 @@
-# `agy-ts-api`: The missing TypeScript API for Antigravity**
+# `agy-ts-api`: The missing TypeScript API for Antigravity
 
 (Not an official Google package)
 
