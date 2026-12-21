@@ -1,8 +1,8 @@
-# `@lukehutch/agy-ts-api`
+# `agy-ts-api`: The missing TypeScript API for Antigravity**
 
-> **The missing TypeScript API for Antigravity (not an official Google package)**
+(Not an official Google package)
 
-A complete TypeScript port of the [Google Antigravity SDK](https://antigravity.google/docs/sdk/overview/) (`google-antigravity` v0.1.24) — extended with full programmatic control of the installed `agy` CLI (tested with **`agy 1.6.1`**), Agent Client Protocol (`agy acp`), and bidirectional Gemini Live Voice Mode over both **Server-Proxied WebRTC** (SRTP Opus + DataChannel, master key strictly server-side) and **Direct Browser-to-Gemini-Live** (short-lived constrained ephemeral tokens).
+A complete TypeScript port of the [Google Antigravity Python SDK](https://antigravity.google/docs/sdk/overview/) (`google-antigravity` v0.1.24) — extended with full programmatic control of the installed `agy` CLI beyond what the Python API offers (tested with **`agy 1.6.1`**), also covering the Agent Client Protocol (`agy acp`) and bidirectional Gemini Live Voice Mode over both **Server-Proxied WebRTC** (SRTP Opus + DataChannel, master key strictly server-side) and **Direct Browser-to-Gemini-Live** (short-lived constrained ephemeral tokens).
 
 ---
 
@@ -43,7 +43,6 @@ This SDK was built strictly from documented, publicly available specifications, 
 | **Official Python SDK (`google-antigravity`)** | **`v0.1.24`** (PyPI, Apache-2.0) | Complete API parity blueprint (`__all__` top-level exports, types, model targets, policy precedence, hook contexts, schema conversion, LiteRT/LocalOpenAI configs, and the `localharness` length-prefixed protobuf stdio + ProtoJSON WebSocket wire protocol). Also supplies the `localharness` Go binary when using `LocalAgentConfig`. |
 | **Google Antigravity CLI (`agy`)** | **`v1.6.1`** (verified locally via `agy --version`) | Known-working CLI target for `AgyCliAgentConfig` (`--input-format stream-json --output-format stream-json`), `AgyAcpClient` (`agy acp`), `AgyCliManager` (`models`, `usage --json`, `conversations`, `server`, `mcp`, `plugin`, `agents`, `remote-control`, `settings.json`), and `AgyMicServeClient` (`agy mic-serve`). |
 | **Google Gemini Live API** | `v1beta` `BidiGenerateContent` & `v1alpha` `auth_tokens` → `BidiGenerateContentConstrained` (`models/gemini-2.5-flash-native-audio-preview-12-2025`) | Official real-time bidirectional audio WebSocket protocol, input/output audio transcription, barge-in interruption, tool calling, and server-minted short-lived ephemeral tokens. |
-| **`morluto/rea`** | `https://github.com/morluto/rea` | Reference inspected for voice interaction ergonomics and Gemini Live voice-agent bridging patterns alongside `agy /voice` documentation. |
 | **Runtime Dependencies** | `werift@^0.29.4`, `opusscript@^0.1.1`, `ws@^8.18.0`, `zod@^3.24.2`, Node.js `>= 20`, TypeScript `5.8+` | Pure-TypeScript WebRTC (ICE/DTLS/SRTP/SCTP), Emscripten libopus 1.4 48 kHz codec, WebSocket transport, and typed Zod tool schemas (zero `node-gyp` native compilation required). |
 
 **Known-working `agy` CLI version:** **`1.6.1`** (`agy --version` → `1.6.1`).
