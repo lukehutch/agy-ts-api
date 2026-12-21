@@ -1,0 +1,114 @@
+{
+  "name": "@lukehutch/agy-ts-api",
+  "version": "0.1.24",
+  "description": "The missing TypeScript API for Antigravity (not an official Google package) — full port of google-antigravity v0.1.24 with agy CLI v1.6.1, ACP, and Gemini Live WebRTC voice extensions",
+  "author": "Luke Hutchison",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lukehutch/agy-ts-api.git"
+  },
+  "homepage": "https://github.com/lukehutch/agy-ts-api#readme",
+  "bugs": {
+    "url": "https://github.com/lukehutch/agy-ts-api/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "antigravity",
+    "agy",
+    "gemini",
+    "gemini-live",
+    "webrtc",
+    "ai-agent",
+    "mcp",
+    "acp",
+    "typescript",
+    "sdk"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "VOICE_EXTENSION.md",
+    "LICENSE"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./models": {
+      "types": "./dist/models.d.ts",
+      "import": "./dist/models.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "import": "./dist/types.js"
+    },
+    "./policy": {
+      "types": "./dist/policy/index.d.ts",
+      "import": "./dist/policy/index.js"
+    },
+    "./hooks": {
+      "types": "./dist/hooks/index.d.ts",
+      "import": "./dist/hooks/index.js"
+    },
+    "./triggers": {
+      "types": "./dist/triggers/index.d.ts",
+      "import": "./dist/triggers/index.js"
+    },
+    "./tools": {
+      "types": "./dist/tools/index.d.ts",
+      "import": "./dist/tools/index.js"
+    },
+    "./conversation": {
+      "types": "./dist/conversation/index.d.ts",
+      "import": "./dist/conversation/index.js"
+    },
+    "./connections": {
+      "types": "./dist/connections/index.d.ts",
+      "import": "./dist/connections/index.js"
+    },
+    "./connections/local": {
+      "types": "./dist/connections/local/index.d.ts",
+      "import": "./dist/connections/local/index.js"
+    },
+    "./beta": {
+      "types": "./dist/beta/index.d.ts",
+      "import": "./dist/beta/index.js"
+    },
+    "./utils": {
+      "types": "./dist/utils/index.d.ts",
+      "import": "./dist/utils/index.js"
+    },
+    "./voice": {
+      "types": "./dist/voice/index.d.ts",
+      "import": "./dist/voice/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "opusscript": "^0.1.1",
+    "werift": "^0.29.4",
+    "ws": "^8.18.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
