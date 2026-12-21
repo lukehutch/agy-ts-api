@@ -107,6 +107,8 @@ export interface PendingVoiceApproval {
   destructive: boolean;
   /** Human-readable reason the tool call was classified as destructive, if applicable. */
   destructiveReason?: string;
+  /** Scopes that can be chosen when approving. All when absent. */
+  allowedScopes?: VoiceApprovalScope[];
   /** Unix epoch timestamp in milliseconds when the approval prompt was created. */
   createdAtMs: number;
 }

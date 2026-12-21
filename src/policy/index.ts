@@ -14,7 +14,7 @@
  *   policy.denyAll(),
  *   policy.allow("view_file"),
  *   policy.confirmRunCommand(async (call) => {
- *     console.log("Run command?", call.args.command);
+ *     console.log("Run command?", call.args.CommandLine);
  *     return true;
  *   }),
  * ];

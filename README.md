@@ -2,7 +2,7 @@
 
 (Not an official Google package)
 
-A complete TypeScript port of the [Google Antigravity Python SDK](https://antigravity.google/docs/sdk/overview/) (`google-antigravity` v0.1.24) — extended with full programmatic control of the installed `agy` CLI beyond what the Python API offers (tested with **`agy 1.6.1`**), also covering the Agent Client Protocol (`agy acp`) and bidirectional Gemini Live Voice Mode over both **Server-Proxied WebRTC** (SRTP Opus + DataChannel, master key strictly server-side) and **Direct Browser-to-Gemini-Live** (short-lived constrained ephemeral tokens).
+A complete TypeScript port of the [Google Antigravity Python SDK](https://antigravity.google/docs/sdk/overview/) (`google-antigravity` v0.1.24) — extended with full programmatic control of the installed `agy` CLI beyond what the Python API offers (tested with **`agy 1.6.1`**), also covering the Agent Client Protocol (`agy acp`), the whole backend API of `agy`, voice and dictation with the `agy` login (no Gemini API key), and bidirectional Gemini Live Voice Mode over both **Server-Proxied WebRTC** (SRTP Opus + DataChannel, master key strictly server-side) and **Direct Browser-to-Gemini-Live** (short-lived constrained ephemeral tokens).
 
 ---
 
@@ -23,7 +23,7 @@ A complete TypeScript port of the [Google Antigravity Python SDK](https://antigr
 13. [Lifecycle Hooks (`hooks`)](#13-lifecycle-hooks-hooks)
 14. [Proactive Triggers (`triggers`)](#14-proactive-triggers-triggers)
 15. [Multimodal Content, Steps & Types (`types`)](#15-multimodal-content-steps--types-types)
-16. [`agy` CLI Extensions (`AgyCliAgentConfig`, `AgyAcpClient`, `AgyCliManager`)](#16-agy-cli-extensions)
+16. [`agy` CLI Extensions (`AgyCliAgentConfig`, `AgyAcpClient`, `AgyCliManager`, `AgyHubAgentConfig`, `AgyHub`)](#16-agy-cli-extensions)
 17. [Bidirectional Voice Mode & WebRTC Gateway (`voice`)](#17-bidirectional-voice-mode--webrtc-gateway-voice)
 18. [Beta Workflows (`beta`)](#18-beta-workflows-beta)
 19. [Utilities: Interactive REPL, OpenTelemetry & State (`utils`)](#19-utilities-interactive-repl-opentelemetry--state-utils)
@@ -41,7 +41,7 @@ This SDK was built strictly from documented, publicly available specifications, 
 | --- | --- | --- |
 | **Google Antigravity SDK Documentation** | `https://antigravity.google/docs/sdk/overview/` (Dec 2026) | Canonical architecture for Layer 1 (`Agent`), Layer 2 (`Conversation`/`ChatResponse`), Layer 3 (`Connection`/`ConnectionStrategy`), safety policies, hooks, triggers, workflows, and CLI behavior. |
 | **Official Python SDK (`google-antigravity`)** | **`v0.1.24`** (PyPI, Apache-2.0) | Complete API parity blueprint (`__all__` top-level exports, types, model targets, policy precedence, hook contexts, schema conversion, LiteRT/LocalOpenAI configs, and the `localharness` length-prefixed protobuf stdio + ProtoJSON WebSocket wire protocol). Also supplies the `localharness` Go binary when using `LocalAgentConfig`. |
-| **Google Antigravity CLI (`agy`)** | **`v1.6.1`** (verified locally via `agy --version`) | Known-working CLI target for `AgyCliAgentConfig` (`--input-format stream-json --output-format stream-json`), `AgyAcpClient` (`agy acp`), `AgyCliManager` (`models`, `usage --json`, `conversations`, `server`, `mcp`, `plugin`, `agents`, `remote-control`, `settings.json`), and `AgyMicServeClient` (`agy mic-serve`). |
+| **Google Antigravity CLI (`agy`)** | **`v1.6.1`** (verified locally via `agy --version`) | Known-working CLI target for `AgyCliAgentConfig` (`--input-format stream-json --output-format stream-json`), `AgyAcpClient` (`agy acp`), `AgyCliManager` (`models`, `usage --json`, `conversations`, `server`, `mcp`, `plugin`, `agents`, `remote-control`, `settings.json`), `AgyMicServeClient` (`agy mic-serve`), and `AgyHub`, `AgyHubAgentConfig`, `AgyVoiceClient` and `AgyDictationClient` (`agy --hub`). |
 | **Google Gemini Live API** | `v1beta` `BidiGenerateContent` & `v1alpha` `auth_tokens` → `BidiGenerateContentConstrained` (`models/gemini-2.5-flash-native-audio-preview-12-2025`) | Official real-time bidirectional audio WebSocket protocol, input/output audio transcription, barge-in interruption, tool calling, and server-minted short-lived ephemeral tokens. |
 | **Runtime Dependencies** | `werift@^0.29.4`, `opusscript@^0.1.1`, `ws@^8.18.0`, `zod@^3.24.2`, Node.js `>= 20`, TypeScript `5.8+` | Pure-TypeScript WebRTC (ICE/DTLS/SRTP/SCTP), Emscripten libopus 1.4 48 kHz codec, WebSocket transport, and typed Zod tool schemas (zero `node-gyp` native compilation required). |
 
@@ -51,7 +51,7 @@ This SDK was built strictly from documented, publicly available specifications, 
 
 ## 2. Features Not in the Official Python SDK
 
-In addition to 100% parity with `google-antigravity` Python `v0.1.24`, this TypeScript SDK adds **12 capabilities** not yet present in the official Python SDK:
+In addition to 100% parity with `google-antigravity` Python `v0.1.24`, this TypeScript SDK adds **14 capabilities** not yet present in the official Python SDK:
 
 | # | Capability | Python SDK `v0.1.24` | `@lukehutch/agy-ts-api` (TypeScript) |
 | --- | --- | --- | --- |
@@ -67,12 +67,14 @@ In addition to 100% parity with `google-antigravity` Python `v0.1.24`, this Type
 | 10 | **Server-Proxied Bidirectional WebRTC Gateway** | Missing | `WebRtcVoicePeer`, `WebRtcVoiceGateway`, and `OpusAudioTranscoder` (`werift` + `opusscript`) — bridges browser SRTP Opus 48 kHz (with G.711 PCMU fallback) + `"voice-control"` `RTCDataChannel` to Gemini Live while keeping the master API key strictly on the server and enabling native browser hardware AEC3. |
 | 11 | **Direct Browser-to-Gemini-Live Ephemeral Tokens** | Missing | `mintGeminiLiveEphemeralToken()` calls `POST /v1alpha/auth_tokens` with locked `bidiGenerateContentSetup` and returns short-lived single-use `BidiGenerateContentConstrained?access_token=...` URLs for zero-hop browser audio without exposing the master API key. |
 | 12 | **TypeScript-Native Zod Tool Inference & `await using`** | Python decorators / `async with` | Compile-time argument inference via `defineTool({ parameters: z.object(...) })` and TC39 Explicit Resource Management (`Symbol.asyncDispose`) on `Agent`, `Conversation`, `ConnectionStrategy`, and `VoiceSession`. |
+| 13 | **Voice With the `agy` Login (No API Key)** | Missing | `VoiceSession({ agy: {...} })`, `VoiceDictationSession({ agy: {...} })`, `AgyVoiceClient`, `AgyDictationClient` — live voice and dictation through a local `agy --hub` server, which connects to Google with the account `agy` is logged in to. |
+| 14 | **The Whole `agy` Backend API** | Missing | `AgyHub` — typed calls to all 430 methods of `agy` 1.6.1's `LanguageServerService`, and `AgyHubAgentConfig`, which runs an `Agent` on that server with custom tools, MCP servers, skills, hooks and policies. |
 
 ---
 
 ## 3. How the API Starts the `agy` Server & `localharness`
 
-This SDK supports **two distinct local execution backends**, and they start their server processes differently depending on which `AgentConfig` you choose:
+This SDK supports **three local execution backends**, and they start their server processes differently depending on which `AgentConfig` you choose:
 
 ### 3.1 Using the Installed `agy` CLI (`AgyCliAgentConfig`, `AgyAcpClient`, `AgyCliManager`)
 
@@ -95,7 +97,16 @@ This SDK supports **two distinct local execution backends**, and they start thei
   4. **Agent Client Protocol (`AgyAcpClient`):** Calling `await acp.start()` spawns `agy acp` (with optional `--process-per-session`) and communicates over bidirectional newline-delimited JSON-RPC 2.0 on stdin/stdout.
 - **Linux headless tip:** If `gnome-keyring` blocks non-interactive `agy` spawns on a Linux desktop, pass `env: { DISPLAY: "", SSH_CLIENT: "127.0.0.1 12345 22", SSH_TTY: "/dev/pts/0" }` (or wrap `agy` on `PATH`) so `agy` uses its own file-based OAuth token store without opening a desktop unlock dialog.
 
-### 3.2 Using `localharness` (`LocalAgentConfig`, `LocalOpenAIAgentConfig`, `LiteRTAgentConfig`)
+### 3.2 Using the `agy --hub` Server (`AgyHubAgentConfig`, `VoiceSession({ agy })`, `AgyHub`)
+
+- **Prerequisite:** the `agy` CLI, logged in once. No API key is needed. The library never reads the login token: `agy` makes the requests to Google itself.
+- **How the server starts:** the library runs `agy --hub --hub-port <free port>`, reads the one-time token from its output, exchanges it for a session token, and stops the server on `close()`. No browser window is opened.
+- **Server options:** `binaryPath`, `port`, `cwd`, `env`, `extraArgs` and `startupTimeoutMs`, given to `AgyHub.start()` or as `hubOptions`.
+- **Using a server that is already running:** `AgyHub.attach({ url, bootstrapToken })`, where `bootstrapToken` is the value after `#t=` in the URL that `agy --hub` prints. `close()` does not stop such a server.
+- **Sharing a server:** pass one `AgyHub` as `hub` to several agents or voice sessions. A shared server is not stopped when they close.
+- **Security:** the server listens on this computer only. Its voice WebSocket checks the `Origin` header but no token, so any local program that sends no `Origin` can open it.
+
+### 3.3 Using `localharness` (`LocalAgentConfig`, `LocalOpenAIAgentConfig`, `LiteRTAgentConfig`)
 
 - **Prerequisite:** `localharness` is the standalone Go binary bundled inside the official `google-antigravity` Python wheel (`pip install google-antigravity`), **not** inside the `agy` CLI binary. You do **not** need to pre-start a daemon — the SDK spawns and manages `localharness` automatically per agent session.
 - **Binary discovery order (`discoverLocalHarnessBinary`):**
@@ -123,6 +134,7 @@ This SDK supports **two distinct local execution backends**, and they start thei
 │  WebRtcVoiceGateway (werift SRTP Opus + DataChannel)                       │
 │  mintGeminiLiveEphemeralToken (v1alpha/auth_tokens -> Direct Live)         │
 │  VoiceSession / VoiceDictationSession / GeminiLiveClient / AgyMicServe     │
+│  AgyVoiceClient / AgyDictationClient (`agy --hub`, `agy` login)            │
 ├────────────────────────────────────────────────────────────────────────────┤
 │  Layer 1: `Agent` (`src/agent.ts`)                                         │
 │  Async lifecycle (`Agent.start`, `Agent.run`, `await using`), policy       │
@@ -137,8 +149,10 @@ This SDK supports **two distinct local execution backends**, and they start thei
 │  • LocalOpenAIAgentConfig  -> Ollama / LM Studio / vLLM via `localharness` │
 │  • LiteRTAgentConfig       -> On-device `.litertlm` checkpoints            │
 │  • AgyCliAgentConfig       -> Installed `agy` CLI (`stream-json` NDJSON)   │
+│  • AgyHubAgentConfig       -> `agy --hub` server with the `agy` login      │
 │  • AgyAcpClient            -> `agy acp` bidirectional JSON-RPC 2.0         │
 │  • AgyCliManager           -> `agy` CLI management + `settings.json`       │
+│  • AgyHub                  -> All 430 RPC methods of `agy --hub`           │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -170,6 +184,12 @@ import {
   AgyCliAgentConfig,
   AgyAcpClient,
   AgyCliManager,
+  AgyHubAgentConfig,
+
+  // `agy --hub` server
+  AgyHub,
+  AgyHubConversation,
+  AgyRpcError,
 
   // Tools
   defineTool,
@@ -181,6 +201,8 @@ import {
   VoiceSession,
   VoiceDictationSession,
   GeminiLiveClient,
+  AgyVoiceClient,
+  AgyDictationClient,
   AgyMicServeClient,
   WebRtcVoicePeer,
   WebRtcVoiceGateway,
@@ -236,7 +258,7 @@ const config = new LocalAgentConfig({
   policies: [policy.confirmRunCommand()],
   hooks: [
     hooks.postToolCall((result) => {
-      console.error(`[tool] ${result.toolCallId} error=${result.isError}`);
+      console.error(`[tool] ${result.name} error=${result.error}`);
     }),
   ],
 });
@@ -246,7 +268,7 @@ await Agent.run(config, async (agent) => {
   for await (const delta of response) {
     process.stdout.write(delta);
   }
-  console.log("\nUsage:", response.usage);
+  console.log("\nUsage:", agent.conversation.lastTurnUsage);
 });
 ```
 
@@ -276,7 +298,51 @@ await Agent.run(config, async (agent) => {
 });
 ```
 
-### 6.3 Server-Proxied Bidirectional WebRTC Voice (Master API Key Strictly Server-Side)
+### 6.3 Voice With the `agy` Login (No Gemini API Key)
+
+```ts
+import { VoiceSession } from "@lukehutch/agy-ts-api";
+
+const session = new VoiceSession({
+  agy: { workspaces: [process.cwd()], voice: "Puck" },
+  customTools: [
+    {
+      declaration: {
+        name: "lookup_person",
+        description: "Finds a person by name.",
+        parameters: { type: "OBJECT", properties: { name: { type: "STRING" } }, required: ["name"] },
+      },
+      handler: ({ name }) => ({ name, city: "Lisbon" }),
+    },
+  ],
+});
+session.on("error", ({ error }) => console.error(error));
+session.on("transcript", ({ entry }) => console.log(entry.role, entry.text));
+session.on("audioOut", ({ data }) => speaker.write(data)); // 24 kHz mono PCM16
+session.on("approvalRequested", ({ approval }) => showPrompt(approval)); // resolveApprovalOnScreen(...)
+
+await session.start();
+microphone.on("data", (pcm) => session.pushAudioPcm(pcm)); // 16 kHz mono PCM16
+```
+
+Keep sending audio during silence. In this mode `agy` connects the voice model to its own agent, so `agy` replaces `target` and `liveOptions`. The same session can be passed to `WebRtcVoicePeer` ([6.4](#64-server-proxied-bidirectional-webrtc-voice-master-api-key-strictly-server-side)). See [section 17](#17-bidirectional-voice-mode--webrtc-gateway-voice) for the differences from the API-key mode.
+
+Dictation, which only turns speech into text, works the same way:
+
+```ts
+import { VoiceDictationSession } from "@lukehutch/agy-ts-api";
+
+const dictation = new VoiceDictationSession({ agy: { languageCodes: ["en-US"] } });
+dictation.on("transcript", ({ text }) => console.log(text)); // everything recognized so far
+dictation.on("error", (err) => console.error(err));
+
+await dictation.start();
+microphone.on("data", (pcm) => dictation.pushAudioPcm(pcm)); // 16 kHz mono PCM16
+// When the user has finished speaking:
+const text = await dictation.stop(); // waits for the last words
+```
+
+### 6.4 Server-Proxied Bidirectional WebRTC Voice (Master API Key Strictly Server-Side)
 
 ```ts
 import {
@@ -304,7 +370,7 @@ async function handleOffer(offerSdp: string, agent: Agent) {
 }
 ```
 
-### 6.4 Direct Browser-to-Gemini-Live Voice (Short-Lived Ephemeral Token)
+### 6.5 Direct Browser-to-Gemini-Live Voice (Short-Lived Ephemeral Token)
 
 ```ts
 import { mintGeminiLiveEphemeralToken, voice } from "@lukehutch/agy-ts-api";
@@ -441,6 +507,7 @@ All configuration subclasses (`LocalAgentConfig`, `LocalOpenAIAgentConfig`, `Lit
 | `LocalOpenAIAgentConfig` | [`local-openai-connection-config.ts`](./src/connections/local/local-openai-connection-config.ts) | Ollama, LM Studio, vLLM, or any OpenAI-compatible HTTP endpoint via `localharness` `gemmaEndpoint` | `model`, `baseUrl`, `binaryPath`, `env` |
 | `LiteRTAgentConfig` | [`litert-connection-config.ts`](./src/connections/local/litert-connection-config.ts) | On-device `.litertlm` checkpoints with KV-cache-derived compaction (`deriveLiteRTCompactionConfig`) | `modelPath`, `backend` (`LiteRTBackend.CPU \| GPU \| NPU`), `enableSpeculativeDecoding`, `cacheDir`, `audioBackend`, `visionBackend`, `port`, `downloadIfMissing`, `serverBaseUrl` |
 | `AgyCliAgentConfig` | [`agy-cli-connection.ts`](./src/connections/local/agy-cli-connection.ts) | Installed `agy` CLI (`--input-format stream-json --output-format stream-json`) reusing Google Account OAuth | `binaryPath`, `cwd`, `model`, `effort`, `mode`, `agent`, `addDirs`, `continueMostRecent`, `sandbox`, `noServer`, `attachServer`, `sessionSettings`, `remoteAgent`, `remoteControl`, `project`, `printTimeout` |
+| `AgyHubAgentConfig` | [`agy-hub-connection.ts`](./src/connections/local/agy-hub-connection.ts) | Local `agy --hub` server with the `agy` login; supports custom tools, hooks and policies | `model`, `hub`, `hubOptions` |
 
 ---
 
@@ -647,6 +714,113 @@ Typed administrative wrapper around `agy` subcommands and `~/.gemini/antigravity
 - **Extensions & Remote:** `listMcpServers()`, `listPlugins()`, `remoteControlStatus()`, `remoteControlStart()`, `remoteControlStop()`
 - **Settings:** `readSettings()`, `updateSettings(patch)`
 
+### `AgyHubAgentConfig`
+
+Runs an `Agent` on `agy --hub` with the `agy` login. Custom tools, MCP servers, skills, response schemas, hooks and policies work:
+
+```ts
+import { Agent, AgyHubAgentConfig } from "@lukehutch/agy-ts-api";
+
+await Agent.run(new AgyHubAgentConfig({ tools: [lookupPerson] }), async (agent) => {
+  console.log(await (await agent.chat("Where is Ada?")).text());
+});
+```
+
+To talk to such an agent, open a voice call on its conversation. Its policies, hooks and tools then also apply to spoken requests:
+
+```ts
+import { Agent, AgyHubAgentConfig, type AgyHubConnection } from "@lukehutch/agy-ts-api";
+import { VoiceSession } from "@lukehutch/agy-ts-api/voice";
+
+const agent = await new Agent(new AgyHubAgentConfig()).start();
+const { hubConversation } = agent.conversation.connection as AgyHubConnection;
+const voice = new VoiceSession({ agy: { hub: hubConversation!.hub, conversation: hubConversation! } });
+await voice.start();
+```
+
+Differences from the other backends:
+
+- Settings that `agy` cannot apply throw an error instead of being ignored: `saveDir`, `appDataDir`, static `subagents`, retry, budget and compaction settings, `maxSubagentDepth`, `allowedSubagents`, `runCommandConfig`, `toolOutputTruncationConfig`, `mcpMaxOutputBytes` and `auto()` policies.
+- `conversationId` continues a conversation in a new one with its own id, because `agy` cannot change the settings of an existing conversation. Save `agent.conversationId` after each start.
+- `agy` 1.6.1 does not offer `list_directory`, `search_directory`, `find_file` and `read_url_content`. The only subagent type is a copy of the agent itself.
+- Pre-step and post-step hooks and workflow progress are not reported.
+
+### `AgyHub`
+
+Typed access to every method of the server. The types in [`agy-rpc-types.ts`](./src/connections/local/agy-rpc-types.ts) are generated from the descriptors inside the `agy` 1.6.1 binary by [`scripts/generate-agy-rpc-types.py`](./scripts/generate-agy-rpc-types.py).
+
+```ts
+import { AgyHub } from "@lukehutch/agy-ts-api";
+
+await using hub = await AgyHub.start();
+console.log((await hub.listModels()).map((m) => m.label));
+
+const status = await hub.call("GetUserStatus");
+for await (const update of hub.stream("StreamAgentStateUpdates", { conversationId })) {
+  console.log(update);
+}
+```
+
+| Method | Purpose |
+| --- | --- |
+| `AgyHub.start(options?)`, `AgyHub.attach({ url, bootstrapToken })` | Start a server, or connect to a running one |
+| `call(method, request?, { signal }?)` | Call a method that has one request and one response (402 methods) |
+| `stream(method, request?, { signal }?)` | Call a method that streams its responses (27 methods) |
+| `clientStream(method, requests, { signal }?)` | Call a method that takes a stream of requests (`StreamTerminalShellCommand`) |
+| `listModels()`, `resolveModel(name?)` | List the models offered to the account, or find one by id, label or enum name |
+| `startConversation(options?)` | Start a conversation |
+| `openConversation(id, { model }?)` | Open an existing conversation with its original settings |
+| `deleteConversation(id)` | Permanently delete a conversation from the `agy` history |
+| `close()` | Stop the server if `start()` created it |
+
+The request and response types are in the `connections.agyRpc` namespace, e.g. `connections.agyRpc.StartCascadeRequest`. Fields that have their default value are absent from responses.
+
+A method that the local server does not implement throws `AgyRpcError` with code `unimplemented`. This API is internal to `agy` and can change in any release. Some methods change global `agy` settings, delete data, push commits or return login tokens, so check a method before calling it.
+
+### `AgyHubConversation`
+
+Returned by `startConversation()` and `openConversation()`. Use it for direct control of `agy`'s agent. For custom tools, hooks and policies, `AgyHubAgentConfig` is easier.
+
+```ts
+import { AgyHub } from "@lukehutch/agy-ts-api";
+
+await using hub = await AgyHub.start();
+const conversation = await hub.startConversation({
+  model: "gemini-4-neon-low",
+  workspaces: [process.cwd()],
+});
+conversation.on("step", ({ step }) => {
+  // A step is reported again each time it changes, so print only finished replies.
+  if (step.status === "CORTEX_STEP_STATUS_DONE" && step.plannerResponse?.response) {
+    console.log(step.plannerResponse.response);
+  }
+});
+conversation.on("permission", (request) => {
+  console.log(`Refused: ${request.action} ${request.target}`);
+  void conversation.respondPermission(request, { allow: false, denyInstruction: "Only read files." });
+});
+
+const idle = new Promise((resolve) => conversation.once("idle", resolve));
+await conversation.send("What does package.json in the workspace do? Answer in one sentence.");
+await idle;
+```
+
+- **Options of `startConversation()`:** `model`, `instructions`, `promptSections`, `permissions`, `mcpServers`, `workspaces`, `toolNames`, `hookPluginPaths`, `skillsPaths`, `responseSchema`, `conversationId`, `baseConversationId` (start with the history of another conversation) and `extra` (any other `StartCascadeRequest` fields).
+- **Permissions:** `permissions.reviewCommands` is `true` by default, so every shell command asks first, even if the user's global `agy` preset runs commands without asking. `permissions.ask` is only reliable for commands: with `agy` 1.6.1, file access inside the workspace and web searches still ran without a prompt. To check every tool call, use `AgyHubAgentConfig` with policies.
+- **Methods:** `send(content)` (text, images, audio or documents), `respondPermission()`, `respondQuestion()`, `respond()` (other prompts), `cancel()`, and `close()`, which stops following the conversation but keeps it.
+- **State:** `id`, `model`, `isRunning`, `isIdle`, `pendingPermissions` and `pendingQuestions`.
+
+| Event | Meaning |
+| --- | --- |
+| `step` | A step was added or changed. `isSubagent` tells whether it belongs to a subagent, and `replay` whether it is older than this client. |
+| `running` | The main agent started (`true`) or stopped (`false`) working |
+| `idle` | All work ended, including subagents and background tasks |
+| `permission` | A tool call waits for approval |
+| `question` | The agent asked the user something |
+| `interaction` | A prompt of another kind is waiting |
+| `interactionResolved` | A prompt was answered, here (`answeredHere`), by voice or in another client |
+| `disconnected` | The connection for updates was lost and could not be restored |
+
 ---
 
 ## 17. Bidirectional Voice Mode & WebRTC Gateway (`voice`)
@@ -658,10 +832,22 @@ Sources: [`src/voice/`](./src/voice/) · Deep dive & Python SDK blueprint: [`VOI
 | Export | Source | Purpose |
 | --- | --- | --- |
 | `VoiceSession` | [`voice-session.ts`](./src/voice/voice-session.ts) | Bridges Gemini Live bidirectional audio to an `Agent` or `Conversation`. Registers 7 built-in voice bridge tools (`submit_task`, `steer_task`, `get_task_status`, `cancel_task`, `set_progress_updates`, `resolve_permission_prompt`, `resolve_question_prompt`) plus optional app-specific `customTools`. Includes rolling spoken WAV clip buffer, half-duplex/full-duplex mic gating, transcript capture, and permission/question hooks (`createApprovalHook`, `createAskUserHandler`, `createInteractionHook`). |
-| `VoiceDictationSession` | [`voice-session.ts`](./src/voice/voice-session.ts) | Streams 16 kHz PCM into Gemini Live input transcription without auto-submitting to an agent (matching `/voice dictate`). |
+| `VoiceDictationSession` | [`voice-session.ts`](./src/voice/voice-session.ts) | Streams 16 kHz PCM into Gemini Live input transcription, or into `agy` with the `agy` option, without auto-submitting to an agent (matching `/voice dictate`). |
 | `GeminiLiveClient` | [`gemini-live-client.ts`](./src/voice/gemini-live-client.ts) | Low-level WebSocket client for official Gemini Live `BidiGenerateContent` (`connect`, `sendAudioPcm`, `sendAudioStreamEnd`, `sendClientText`, `sendToolResponses`, `close`). |
+| `AgyVoiceClient` | [`agy-voice-client.ts`](./src/voice/agy-voice-client.ts) | Low-level client for the voice WebSocket of `agy --hub`, which uses the `agy` login. Used by `VoiceSession({ agy })`, where it is `session.agyClient`. Options include `voice`, `playbackSpeed`, `speakProgress` and `language`. During a call: `setModel()`, `setPlaybackSpeed()`, `sendQuestionProgress()` (answers entered on screen so far), and the events `status`, `audioTiming` and `questionProgress` (answers given by voice so far). A conversation can have one call at a time: a new call ends the previous one. |
+| `AgyDictationClient` | [`agy-dictation-client.ts`](./src/voice/agy-dictation-client.ts) | Client for dictation through `agy --hub`. Used by `VoiceDictationSession({ agy })`. The option `languageCodes` gives the expected languages. An account can have one dictation stream open at a time. |
 | `AgyMicServeClient` | [`mic-serve-client.ts`](./src/voice/mic-serve-client.ts) | TCP client for `agy mic-serve` streaming 16 kHz PCM16 audio frames + `pcm16ToWav()`. |
 | `classifyVoiceApprovalSafety` | [`voice-safety.ts`](./src/voice/voice-safety.ts) | Safety guard flagging destructive commands (`rm`, `sudo`, `git push --force`, `mkfs`, etc.) so they can be denied by voice but MUST be approved on screen. |
+
+### API-Key Mode and `agy` Mode
+
+| | `new VoiceSession({ target, liveOptions })` | `new VoiceSession({ agy })` |
+| --- | --- | --- |
+| Billing | Gemini API key (AI Studio credits) | The account `agy` is logged in to |
+| Agent | Your `Agent` or `Conversation` | `agy`'s own agent; `session.agyConversation` gives its conversation |
+| Model | Gemini Live model in `liveOptions` | `agy.model` sets the agent's model; `agy` chooses the voice model |
+| `customTools` | Called by the voice model | Called by the agent, so an answer takes longer |
+| Permission prompts | Destructive commands can only be approved on screen | `agy`'s voice model handles prompts. **The destructive-command check does not apply.** |
 
 ### Browser-to-Server WebRTC & Zero-Hop Ephemeral Tokens
 
@@ -720,6 +906,7 @@ All SDK errors inherit from standard `Error` with distinct `.name` properties:
 | --- | --- | --- |
 | `AntigravityValidationError` | Top-level & `types` | Invalid config, endpoint, schema, budget, or policy combination. |
 | `AntigravityConnectionError` | Top-level & `types` | Binary spawn failure, WebSocket handshake error, or dropped transport. |
+| `AgyRpcError` | Top-level & `connections` | An `agy --hub` method failed. Has `method` and `code` (e.g. `"unimplemented"`). Subclass of `AntigravityConnectionError`. |
 | `AntigravityExecutionError` | Top-level & `types` | Agent/turn execution failure or non-zero harness exit. |
 | `AntigravityCancelledError` | Top-level & `types` | In-flight turn cancelled via `ChatResponse.cancel()` or `Conversation.cancel()`. |
 | `ToolExecutionError` | Top-level & `types` | Custom tool invocation failure (can be intercepted by `OnToolErrorHook`). |
@@ -734,6 +921,7 @@ agy-ts-api/
 ├── README.md                              # This API reference
 ├── LICENSE                                # MIT License
 ├── VOICE_EXTENSION.md                     # Voice mode architecture & Python SDK extension guide
+├── scripts/generate-agy-rpc-types.py      # Generates agy-rpc-types.ts from the agy binary
 └── src/
     ├── index.ts                           # Top-level & namespace exports
     ├── agent.ts                           # Layer 1: Agent lifecycle & beta namespace
@@ -750,6 +938,11 @@ agy-ts-api/
     │       ├── local-openai-connection*.ts# Ollama / LM Studio / vLLM adapter
     │       ├── litert-connection*.ts      # On-device LiteRT-LM adapter & compaction sizing
     │       ├── agy-cli-connection.ts      # AgyCliAgentConfig, AgyAcpClient, AgyCliManager
+    │       ├── agy-hub.ts                 # AgyHub & AgyHubConversation (agy --hub client)
+    │       ├── agy-hub-connection.ts      # AgyHubAgentConfig: Agent on agy --hub
+    │       ├── agy-hook-server.ts         # Connects agy's hooks to SDK hooks & policies
+    │       ├── agy-tool-server.ts         # Offers custom tools to agy over MCP
+    │       ├── agy-rpc-types.ts           # Generated types of agy's 430 RPC methods
     │       ├── event-processor.ts         # ProtoJSON OutputEvent -> Step state machine
     │       ├── hook-router.ts             # Wire hook & policy request routing
     │       ├── interactions-config-converter.ts
@@ -783,6 +976,10 @@ agy-ts-api/
     │   ├── ephemeral-token.ts             # Official Gemini Live ephemeral auth token minter
     │   ├── mic-serve-client.ts            # agy mic-serve TCP PCM client + WAV helper
     │   ├── gemini-live-client.ts          # Gemini Live BidiGenerateContent WebSocket client
+    │   ├── agy-voice-client.ts            # Voice through agy --hub (agy login)
+    │   ├── agy-dictation-client.ts        # Dictation through agy --hub (agy login)
+    │   ├── agy-voice-wire.ts              # Binary messages of agy's voice WebSocket
+    │   ├── live-voice-client.ts           # Interface shared by the voice clients
     │   ├── voice-session.ts               # VoiceSession & VoiceDictationSession
     │   └── webrtc-voice-gateway.ts        # WebRtcVoicePeer & WebRtcVoiceGateway (werift)
     └── __tests__/                         # Vitest unit & integration suites
@@ -795,6 +992,14 @@ npm run build
 npm run typecheck
 npm test
 ```
+
+After an `agy` update, regenerate the types of its RPC methods (needs Python 3 and the `protobuf` package):
+
+```bash
+python3 scripts/generate-agy-rpc-types.py [path/to/agy]   # default: ~/.local/bin/agy
+```
+
+The path must be the `agy` binary itself, not a wrapper script.
 
 ---
 

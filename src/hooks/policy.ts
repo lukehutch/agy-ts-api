@@ -240,7 +240,7 @@ function mcpPolicies(
  * @example
  * ```ts
  * const p = policy.allow("run_command", {
- *   when: (args) => String(args.command).startsWith("git status"),
+ *   when: (args) => String(args.CommandLine).startsWith("git status"),
  *   name: "allow_git_status",
  * });
  * ```
@@ -304,7 +304,7 @@ export function allow(
  * @example
  * ```ts
  * const p = policy.deny("run_command", {
- *   when: (args) => String(args.command).includes("sudo"),
+ *   when: (args) => String(args.CommandLine).includes("sudo"),
  *   reason: "Elevated shell commands are forbidden.",
  * });
  * ```
@@ -370,7 +370,7 @@ export function deny(
  * @example
  * ```ts
  * const p = policy.askUser("edit_file", {
- *   handler: async (call) => confirm(`Allow editing ${call.args.path}?`),
+ *   handler: async (call) => confirm(`Allow editing ${call.canonicalPath}?`),
  *   reason: "File modification requires explicit approval.",
  * });
  * ```
@@ -516,7 +516,7 @@ export function safeDefaults(handler: AskUserHandler): Policy[] {
  *
  * @example
  * ```ts
- * const policies = policy.confirmRunCommand((call) => !String(call.args.command).includes("rm"));
+ * const policies = policy.confirmRunCommand((call) => !String(call.args.CommandLine).includes("rm"));
  * ```
  */
 export function confirmRunCommand(handler?: AskUserHandler | null): Policy[] {

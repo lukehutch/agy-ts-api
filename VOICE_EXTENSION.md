@@ -15,7 +15,7 @@ Inspecting the official open-source `localharness.proto` shipped in `google-anti
 - **`InputEvent`**: `user_input` (text, `SlashCommand`, and static `Media` attachments including `audio/wav`, `audio/l16`, `audio/opus`, etc.), `tool_confirmation`, `tool_response`, `question_response`, `halt_request`, `automated_trigger`, `call_hook_response`, `session_end_request`, `policy_decision_response`.
 - **`OutputEvent`**: `step_update`, `trajectory_state_update`, `tool_call`, `initialize_conversation_response`, `call_hook_request`, `session_end_response`, `policy_decision_request`, `usage_update`.
 
-There are **zero** bidirectional streaming audio or Gemini Live RPCs in `localharness.proto`.
+There are **zero** bidirectional streaming audio or Gemini Live RPCs in `localharness.proto`. The `agy` CLI has a separate local server that does carry voice. See section 2.1.
 
 ---
 
@@ -51,8 +51,24 @@ Per the official [Voice Mode](https://antigravity.google/docs/voice-mode) and [C
    }
    ```
 
+### 2.1 Voice Through `agy --hub` (the `agy` Login)
+
+Connecting to Gemini Live directly needs a Gemini API key and uses its credits. `agy` 1.6.1 also serves voice locally and connects to Google with its own login. `VoiceSession({ agy })` uses this route, found by reading the `agy` binary and confirmed with live calls:
+
+1. `agy --hub --hub-port <port>` prints a URL containing a one-time token. `POST /auth` with that token and a matching `Origin` returns a session token, sent as `x-codeium-csrf-token`.
+2. `StartCascade` (Connect JSON, `/exa.language_server_pb.LanguageServerService/StartCascade`) creates the conversation.
+3. `ws://localhost:<port>/voice/ws?conversation_id=…&plan_model=…&sample_rate=16000`, subprotocol `jetski-voice-proto`, carries binary protobuf messages: 16 kHz PCM16 to `agy`; 24 kHz PCM16, transcripts, speech length and status back. The model, the speech speed and the answers entered on screen for a waiting question can be sent during the call; `agy` reports answers given by voice.
+4. The spoken request becomes a turn of that conversation, with a WAV clip of the speech. `agy`'s own agent does the work.
+
+Dictation uses the `StreamAudioTranscription`, `SendAudioChunk` and `EndAudioSession` methods of the same service.
+
+This interface is not documented by Google and can change in any release.
+
+### 2.2 Implementation
+
 All of this is implemented directly in `@lukehutch/agy-ts-api/voice`:
 - `GeminiLiveClient` (`src/voice/gemini-live-client.ts`)
+- `AgyVoiceClient` & `AgyDictationClient` (`src/voice/agy-voice-client.ts`, `src/voice/agy-dictation-client.ts`)
 - `AgyMicServeClient` + `pcm16ToWav` (`src/voice/mic-serve-client.ts`)
 - `classifyVoiceApprovalSafety` (`src/voice/voice-safety.ts`)
 - `VoiceSession` & `VoiceDictationSession` (`src/voice/voice-session.ts`)
@@ -65,7 +81,7 @@ All 9 documented CLI feature areas missing from `google-antigravity` Python `v0.
 
 | Feature Area | `agy` CLI v1.6.1 (Documented) | Python SDK v0.1.24 | `@lukehutch/agy-ts-api` (TypeScript) |
 | --- | --- | --- | --- |
-| Live Voice Mode & Dictation | `/voice live`, `/voice dictate`, `agy mic-serve` | Missing | `VoiceSession`, `VoiceDictationSession`, `AgyMicServeClient`, `GeminiLiveClient` |
+| Live Voice Mode & Dictation | `/voice live`, `/voice dictate`, `agy mic-serve` | Missing | `VoiceSession`, `VoiceDictationSession`, `AgyMicServeClient`, `GeminiLiveClient`, `AgyVoiceClient`, `AgyDictationClient` |
 | Google Account OAuth Multi-turn Sessions | `agy --input-format stream-json --output-format stream-json` | API key / Vertex ADC only | `AgyCliAgentConfig`, `AgyCliConnectionStrategy`, `AgyCliConnection` |
 | Agent Client Protocol (ACP) | `agy acp --stdio` (incl. `session/fork`) | Missing | `AgyAcpClient` |
 | Effort Levels & Execution Modes | `--effort none..max`, `--mode accept-edits\|auto\|plan` | Only `ThinkingLevel` on `GeminiModelOptions` | `AgyCliAgentConfig({ effort, mode })` + `ThinkingLevel` |

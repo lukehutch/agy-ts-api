@@ -83,6 +83,15 @@ export {
   AgyAcpClient,
   AgyCliManager,
 } from "./connections/local/agy-cli-connection.js";
+/** `agy --hub` server client: every backend RPC, agents, voice calls and dictation with the `agy` login. */
+export { AgyHub, AgyHubConversation, AgyRpcError } from "./connections/local/agy-hub.js";
+export {
+  AgyHubAgentConfig,
+  AgyHubConnection,
+  AgyHubConnectionStrategy,
+} from "./connections/local/agy-hub-connection.js";
+export { AgyVoiceClient } from "./voice/agy-voice-client.js";
+export { AgyDictationClient } from "./voice/agy-dictation-client.js";
 /** Gemini Live Voice Mode sessions, microphone server client, WebRTC gateway, and audio utilities. */
 export { VoiceSession, VoiceDictationSession } from "./voice/voice-session.js";
 export { AgyMicServeClient } from "./voice/mic-serve-client.js";

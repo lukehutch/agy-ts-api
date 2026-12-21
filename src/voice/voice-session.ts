@@ -24,9 +24,19 @@ import {
   PreToolCallDecideHook,
 } from "../hooks/hooks.js";
 import type { AskUserHandler } from "../hooks/policy.js";
+import type {
+  AgyHubConversation,
+  AgyInteractionResolvedEvent,
+  AgyPermissionRequest,
+  AgyQuestionRequest,
+  AgyStepEvent,
+} from "../connections/local/agy-hub.js";
 import {
+  AskQuestionEntry,
   AskQuestionInteractionSpec,
+  AskQuestionOption,
   Audio,
+  BuiltinTools,
   ChatResponse,
   Content,
   HookResult,
@@ -34,12 +44,16 @@ import {
   QuestionResponse,
   ToolCall,
 } from "../types.js";
+import { AgyDictationClient, type AgyDictationClientOptions } from "./agy-dictation-client.js";
+import { AgyVoiceClient, type AgyVoiceClientOptions } from "./agy-voice-client.js";
+import { extractSpokenRequest } from "./agy-voice-wire.js";
 import {
   GeminiLiveClient,
   GeminiLiveClientOptions,
   GeminiLiveFunctionCall,
   GeminiLiveFunctionDeclaration,
 } from "./gemini-live-client.js";
+import type { LiveTranscription, LiveVoiceClient } from "./live-voice-client.js";
 import {
   AgyMicServeClient,
   MIC_SERVE_BYTES_PER_SECOND,
@@ -209,12 +223,24 @@ export interface VoiceCustomTool {
  * Configuration options for constructing a {@link VoiceSession}.
  */
 export interface VoiceSessionOptions {
-  /** Target Antigravity {@link Agent} or Layer 2 {@link Conversation} controlled by voice. */
-  target: Agent | Conversation;
+  /**
+   * Target Antigravity {@link Agent} or Layer 2 {@link Conversation} controlled by voice.
+   * Required unless {@link agy} is given.
+   */
+  target?: Agent | Conversation;
+  /**
+   * Runs the call through the local `agy` program and its login, without a
+   * Gemini API key. `agy` connects the voice model to its own agent, so
+   * {@link target}, `liveOptions` and `liveClient` cannot be combined with it.
+   *
+   * `customTools` are offered to that agent. `agy`'s voice model answers
+   * permission prompts itself, so destructive actions can be approved by voice.
+   */
+  agy?: AgyVoiceClientOptions;
   /** Gemini Live connection options (ignored if a pre-built `liveClient` is provided). */
   liveOptions?: GeminiLiveClientOptions;
   /** Optional pre-constructed {@link GeminiLiveClient} instance (e.g., for testing or shared setup). */
-  liveClient?: GeminiLiveClient;
+  liveClient?: LiveVoiceClient;
   /** Optional `agy mic-serve` client or address (`host:port`) for loopback audio I/O. */
   micServe?: AgyMicServeClient | string;
   /** Voice preferences matching the `settings.json` `voice` block (merged with {@link DEFAULT_VOICE_SETTINGS}). */
@@ -240,6 +266,25 @@ interface InternalApprovalEntry {
 interface InternalQuestionEntry {
   pending: PendingVoiceQuestion;
   resolve: (result: QuestionHookResult) => void;
+}
+
+/** Converts a Gemini function schema to JSON Schema, which has lowercase type names. */
+function toJsonSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(toJsonSchema);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [
+      k,
+      k === "type" && typeof v === "string" ? v.toLowerCase() : toJsonSchema(v),
+    ]),
+  );
+}
+
+/** Describes an `agy` permission prompt as an SDK tool call. */
+function permissionToToolCall(request: AgyPermissionRequest): ToolCall {
+  return request.action === "command" || request.action === "unsandboxed"
+    ? new ToolCall({ name: BuiltinTools.RUN_COMMAND, args: { command: request.target } })
+    : new ToolCall({ name: request.action, args: { target: request.target } });
 }
 
 /** Type guard distinguishing a Layer 1 `Agent` from a Layer 2 `Conversation`. */
@@ -280,8 +325,18 @@ function isAgentLike(target: Agent | Conversation): target is Agent {
  * ```
  */
 export class VoiceSession extends EventEmitter {
-  private readonly target: Agent | Conversation;
-  private readonly liveClient: GeminiLiveClient;
+  private readonly target: Agent | Conversation | null;
+  private readonly liveClient: LiveVoiceClient;
+  /**
+   * Client of a call that runs through `agy`, e.g. to change the model during
+   * the call. `null` for other calls.
+   */
+  readonly agyClient: AgyVoiceClient | null;
+  private wiredAgyConversation: AgyHubConversation | null = null;
+  /** Prompt ids (`va_N`, `vq_N`) by `agy` prompt key. */
+  private readonly agyPromptIds = new Map<string, string>();
+  private readonly agyAnswers = new Set<Promise<void>>();
+  private agyTask: { responseText: string } | null = null;
   private readonly micClient: AgyMicServeClient | null;
   private readonly settings: VoiceSettings;
   private readonly maxClipBytes: number;
@@ -302,6 +357,7 @@ export class VoiceSession extends EventEmitter {
   private _progressTimer: ReturnType<typeof setInterval> | null = null;
 
   private readonly _transcript: VoiceTranscriptEntry[] = [];
+  private readonly _transcriptByKey = new Map<string, VoiceTranscriptEntry>();
   private _nextEntryId = 1;
   private _nextApprovalId = 1;
   private _nextQuestionId = 1;
@@ -316,10 +372,17 @@ export class VoiceSession extends EventEmitter {
    * Creates a new `VoiceSession` bound to an Antigravity agent or conversation.
    *
    * @param options - Session target, Gemini Live options/client, optional `mic-serve` transport, voice settings, and custom voice tools.
+   * @throws {Error} If neither `target` nor `agy` is given, or if `agy` is combined with options that it excludes.
    */
   constructor(options: VoiceSessionOptions) {
     super();
-    this.target = options.target;
+    if (options.agy && (options.target || options.liveOptions || options.liveClient)) {
+      throw new Error("VoiceSession: `agy` cannot be combined with `target`, `liveOptions` or `liveClient`.");
+    }
+    if (!options.agy && !options.target) {
+      throw new Error("VoiceSession: either `target` or `agy` is required.");
+    }
+    this.target = options.target ?? null;
     this.settings = { ...DEFAULT_VOICE_SETTINGS, ...options.settings };
     this.maxClipBytes =
       Math.max(1, options.audioClipBufferSeconds ?? 12) * MIC_SERVE_BYTES_PER_SECOND;
@@ -330,7 +393,9 @@ export class VoiceSession extends EventEmitter {
       extraDecls.push(tool.declaration);
     }
 
+    this.agyClient = options.agy ? this.createAgyClient(options.agy, options.settings) : null;
     this.liveClient =
+      this.agyClient ??
       options.liveClient ??
       new GeminiLiveClient({
         voiceName: this.settings.voice,
@@ -351,8 +416,44 @@ export class VoiceSession extends EventEmitter {
     this.wireMicClientEvents();
   }
 
+  /** Creates the `agy` client. Voice and speed are sent only when set, so that the user's `agy` settings apply otherwise. */
+  private createAgyClient(
+    agy: AgyVoiceClientOptions,
+    settings: Partial<VoiceSettings> = {},
+  ): AgyVoiceClient {
+    const customTools = [...this._customTools.values()].map(({ declaration }) => ({
+      name: declaration.name,
+      description: declaration.description ?? "",
+      inputSchema: (toJsonSchema(declaration.parameters) ?? {
+        type: "object",
+        properties: {},
+      }) as Record<string, unknown>,
+    }));
+    return new AgyVoiceClient({
+      ...agy,
+      voice: agy.voice ?? settings.voice,
+      playbackSpeed: agy.playbackSpeed ?? settings.playbackSpeed,
+      tools: [...(agy.tools ?? []), ...customTools],
+      onToolCall: async (name, args) => {
+        const custom = this._customTools.get(name);
+        if (custom) return await custom.handler(args);
+        if (agy.onToolCall) return await agy.onToolCall(name, args);
+        throw new Error(`No handler for tool '${name}'`);
+      },
+    });
+  }
+
+  /**
+   * Conversation of a call that runs through `agy`, e.g. to cancel its work or
+   * to follow its steps. `null` before {@link start} and for other calls.
+   */
+  get agyConversation(): AgyHubConversation | null {
+    return this.agyClient?.conversation ?? null;
+  }
+
   /** Resolves the underlying Layer 2 `Conversation` whether `target` is an `Agent` or `Conversation`. */
   private getConversation(): Conversation {
+    if (!this.target) throw new Error("This voice session has no target conversation.");
     return isAgentLike(this.target) ? this.target.conversation : this.target;
   }
 
@@ -444,14 +545,25 @@ export class VoiceSession extends EventEmitter {
     this.emitEvent({ type: "state", state });
   }
 
-  /** Records a non-empty transcript utterance and emits a `"transcript"` event. */
+  /**
+   * Records a non-empty transcript utterance and emits a `"transcript"` event.
+   * An utterance with a known `key` replaces the earlier text under the same id.
+   */
   private appendTranscript(
     role: "user" | "agent" | "system",
     text: string,
     final = true,
+    key?: string,
   ): void {
     const trimmed = text.trim();
     if (!trimmed) return;
+    const existing = key !== undefined ? this._transcriptByKey.get(key) : undefined;
+    if (existing) {
+      existing.text = trimmed;
+      existing.final = final;
+      this.emitEvent({ type: "transcript", entry: { ...existing } });
+      return;
+    }
     const entry: VoiceTranscriptEntry = {
       id: `vt_${this._nextEntryId++}`,
       role,
@@ -460,7 +572,14 @@ export class VoiceSession extends EventEmitter {
       timestampMs: Date.now(),
     };
     this._transcript.push(entry);
-    this.emitEvent({ type: "transcript", entry });
+    if (key !== undefined) this._transcriptByKey.set(key, entry);
+    this.emitEvent({ type: "transcript", entry: { ...entry } });
+  }
+
+  /** Tells the Gemini Live model about a session event. `agy`'s voice model already knows them. */
+  private sendSystemNote(text: string, turnComplete: boolean): void {
+    if (this.agyClient || !this.liveClient.isConnected) return;
+    this.liveClient.sendClientText(text, turnComplete);
   }
 
   /** Subscribes to Gemini Live audio, transcription, interruption, tool call, and lifecycle events. */
@@ -475,15 +594,15 @@ export class VoiceSession extends EventEmitter {
 
     this.liveClient.on(
       "inputTranscription",
-      ({ text, finished }: { text: string; finished: boolean }) => {
-        this.appendTranscript("user", text, finished);
+      ({ text, finished, key }: LiveTranscription) => {
+        this.appendTranscript("user", text, finished, key);
       },
     );
 
     this.liveClient.on(
       "outputTranscription",
-      ({ text, finished }: { text: string; finished: boolean }) => {
-        this.appendTranscript("agent", text, finished);
+      ({ text, finished, key }: LiveTranscription) => {
+        this.appendTranscript("agent", text, finished, key);
       },
     );
 
@@ -494,7 +613,7 @@ export class VoiceSession extends EventEmitter {
 
     this.liveClient.on("turnComplete", () => {
       if (this._state === "speaking" || this._state === "thinking") {
-        this.setState("listening");
+        this.setState(this.agyConversation?.isRunning ? "thinking" : "listening");
       }
     });
 
@@ -510,6 +629,140 @@ export class VoiceSession extends EventEmitter {
       this.stopProgressTimer();
       this.setState("disconnected");
     });
+  }
+
+  /** Subscribes to the agent's work and prompts in a call that runs through `agy`. */
+  private wireAgyConversation(): void {
+    const conversation = this.agyConversation;
+    if (!conversation || conversation === this.wiredAgyConversation) return;
+    this.wiredAgyConversation = conversation;
+
+    conversation.on("running", (running: boolean) => {
+      if (running) {
+        this._activeTaskStartedAtMs = Date.now();
+        if (this._state === "listening") this.setState("thinking");
+        return;
+      }
+      if (this._state === "thinking") this.setState("listening");
+      if (!this.agyTask) return;
+      const { responseText } = this.agyTask;
+      this.agyTask = null;
+      const elapsedSeconds = Math.round((Date.now() - this._activeTaskStartedAtMs) / 1000);
+      this.emitEvent({ type: "taskCompleted", responseText, elapsedSeconds });
+    });
+    conversation.on("step", ({ step, isSubagent, replay }: AgyStepEvent) => {
+      if (isSubagent || replay) return;
+      if (step.userInput && !this.agyTask) {
+        this.agyTask = { responseText: "" };
+        const { userResponse = "", tags, media } = step.userInput;
+        this.emitEvent({
+          type: "taskStarted",
+          request: tags?.includes("voice_turn") ? extractSpokenRequest(userResponse) : userResponse,
+          includesAudioClip: media?.some((m) => m.mimeType?.startsWith("audio/")) ?? false,
+        });
+      } else if (step.plannerResponse?.response && this.agyTask) {
+        this.agyTask.responseText = step.plannerResponse.response;
+      }
+    });
+    conversation.on("permission", (request: AgyPermissionRequest) => {
+      this.trackAgyAnswer(this.handleAgyPermission(conversation, request));
+    });
+    conversation.on("question", (request: AgyQuestionRequest) => {
+      this.trackAgyAnswer(this.handleAgyQuestion(conversation, request));
+    });
+    conversation.on("interactionResolved", (event: AgyInteractionResolvedEvent) => {
+      this.handleAgyPromptResolved(event);
+    });
+    conversation.on("disconnected", (error: Error) => {
+      this.emitEvent({ type: "error", error });
+    });
+
+    // Prompts that were already waiting before the listeners were added.
+    for (const request of conversation.pendingPermissions) {
+      this.trackAgyAnswer(this.handleAgyPermission(conversation, request));
+    }
+    for (const request of conversation.pendingQuestions) {
+      this.trackAgyAnswer(this.handleAgyQuestion(conversation, request));
+    }
+  }
+
+  private trackAgyAnswer(answer: Promise<void>): void {
+    const tracked = answer.finally(() => this.agyAnswers.delete(tracked));
+    this.agyAnswers.add(tracked);
+  }
+
+  /** Shows an `agy` permission prompt and passes the on-screen decision back. */
+  private async handleAgyPermission(
+    conversation: AgyHubConversation,
+    request: AgyPermissionRequest,
+  ): Promise<void> {
+    const allowedScopes = request.allowedScopes.filter((s) => s !== "workspace") as VoiceApprovalScope[];
+    const decision = this.requestApproval(permissionToToolCall(request), request.description, allowedScopes);
+    this.agyPromptIds.set(request.key, `va_${this._nextApprovalId - 1}`);
+    const { approved, scope = "once", alternative } = await decision;
+    // Removed by handleAgyPromptResolved when the prompt was answered by voice.
+    if (!this.agyPromptIds.delete(request.key)) return;
+    try {
+      await conversation.respondPermission(request, {
+        allow: approved,
+        scope: allowedScopes.includes(scope) ? scope : "once",
+        denyInstruction: alternative,
+      });
+    } catch (err) {
+      this.handleAgyAnswerFailure(err);
+      if (this._state !== "disconnected" && conversation.pendingPermissions.includes(request)) {
+        await this.handleAgyPermission(conversation, request);
+      }
+    }
+  }
+
+  /** Shows an `agy` question and passes the on-screen answer back. */
+  private async handleAgyQuestion(
+    conversation: AgyHubConversation,
+    request: AgyQuestionRequest,
+  ): Promise<void> {
+    const answer = this.requestQuestion(
+      new AskQuestionInteractionSpec({
+        questions: request.questions.map(
+          (q) => new AskQuestionEntry({ ...q, options: q.options.map((o) => new AskQuestionOption(o)) }),
+        ),
+      }),
+    );
+    this.agyPromptIds.set(request.key, `vq_${this._nextQuestionId - 1}`);
+    const result = await answer;
+    if (!this.agyPromptIds.delete(request.key)) return;
+    try {
+      await conversation.respondQuestion(request, result);
+    } catch (err) {
+      this.handleAgyAnswerFailure(err);
+      if (this._state !== "disconnected" && conversation.pendingQuestions.includes(request)) {
+        await this.handleAgyQuestion(conversation, request);
+      }
+    }
+  }
+
+  private handleAgyAnswerFailure(err: unknown): void {
+    this.emitEvent({ type: "error", error: err instanceof Error ? err : new Error(String(err)) });
+  }
+
+  /** Withdraws a prompt that was answered by voice or in another `agy` client. */
+  private handleAgyPromptResolved({ key, step }: AgyInteractionResolvedEvent): void {
+    const id = this.agyPromptIds.get(key);
+    if (id === undefined) return;
+    this.agyPromptIds.delete(key);
+    const approval = this._pendingApprovals.get(id);
+    if (approval) {
+      this._pendingApprovals.delete(id);
+      const approved = step.completedInteractions?.at(-1)?.response?.permission?.allow === true;
+      approval.resolve({ approved, via: "voice" });
+      this.emitEvent({ type: "approvalResolved", id, approved, via: "voice" });
+    }
+    const question = this._pendingQuestions.get(id);
+    if (question) {
+      this._pendingQuestions.delete(id);
+      question.resolve(new QuestionHookResult({ responses: [] }));
+      this.emitEvent({ type: "questionResolved", id, via: "voice" });
+    }
   }
 
   /** Wires optional `agy mic-serve` audio and error events into the session. */
@@ -541,6 +794,7 @@ export class VoiceSession extends EventEmitter {
       await this.micClient.connect();
     }
     this.setState("listening");
+    this.wireAgyConversation();
     this.appendTranscript("system", "Started voice chat", true);
   }
 
@@ -636,6 +890,7 @@ export class VoiceSession extends EventEmitter {
    */
   setPlaybackSpeed(speed: number): void {
     this.settings.playbackSpeed = Math.max(0.5, Math.min(3.0, speed));
+    this.agyClient?.setPlaybackSpeed(this.settings.playbackSpeed);
   }
 
   // ===========================================================================
@@ -704,12 +959,14 @@ export class VoiceSession extends EventEmitter {
    *
    * @param toolCall - Tool invocation requiring permission.
    * @param reason - Optional explanation for why permission is requested.
+   * @param allowedScopes - Scopes that can be chosen. Default: all.
    * @returns Promise resolving with the approval decision, channel (`"voice"` or `"screen"`),
    *   optional {@link VoiceApprovalScope}, and optional user-suggested alternative on denial.
    */
   async requestApproval(
     toolCall: ToolCall,
     reason = "",
+    allowedScopes?: VoiceApprovalScope[],
   ): Promise<{
     approved: boolean;
     via: "voice" | "screen";
@@ -724,6 +981,7 @@ export class VoiceSession extends EventEmitter {
       reason,
       destructive: safety.destructive,
       destructiveReason: safety.reason,
+      ...(allowedScopes ? { allowedScopes } : {}),
       createdAtMs: Date.now(),
     };
 
@@ -735,7 +993,7 @@ export class VoiceSession extends EventEmitter {
         const safetyNotice = safety.destructive
           ? ` SAFETY: This action is destructive (${safety.reason}) and CANNOT be approved by voice — tell the user they must click Allow on screen to run it, or they can say No to deny it by voice.`
           : " Ask the user if they want to allow (once, conversation, project, or globally) or deny it.";
-        this.liveClient.sendClientText(
+        this.sendSystemNote(
           `[SYSTEM PERMISSION PROMPT id=${id}] Tool '${toolCall.name}' requested with args ${JSON.stringify(toolCall.args)}.${reason ? ` Reason: ${reason}.` : ""}${safetyNotice}`,
           true,
         );
@@ -768,12 +1026,10 @@ export class VoiceSession extends EventEmitter {
       via: "screen",
       scope,
     });
-    if (this.liveClient.isConnected) {
-      this.liveClient.sendClientText(
-        `[SYSTEM] Permission prompt ${approvalId} was ${approved ? "approved" : "denied"} on screen.`,
-        false,
-      );
-    }
+    this.sendSystemNote(
+      `[SYSTEM] Permission prompt ${approvalId} was ${approved ? "approved" : "denied"} on screen.`,
+      false,
+    );
     return true;
   }
 
@@ -800,7 +1056,7 @@ export class VoiceSession extends EventEmitter {
             return `Q${idx + 1}: ${q.question}${opts ? ` Options: ${opts}` : ""}`;
           })
           .join(" | ");
-        this.liveClient.sendClientText(
+        this.sendSystemNote(
           `[SYSTEM QUESTION PROMPT id=${id}] Ask the user aloud and call resolve_question_prompt: ${formatted}`,
           true,
         );
@@ -1152,8 +1408,13 @@ export class VoiceSession extends EventEmitter {
       entry.resolve(new QuestionHookResult({ responses: [], cancelled: true }));
     }
 
+    // Send the refusals above to agy before its connection is closed.
+    await Promise.allSettled(this.agyAnswers);
+
     this.micClient?.close();
-    this.liveClient.close();
+    await this.liveClient.close();
+    this.wiredAgyConversation = null;
+    this.agyTask = null;
     const durationSeconds =
       this._startedAtMs > 0 ? Math.round((Date.now() - this._startedAtMs) / 1000) : 0;
     this.appendTranscript("system", `Stopped voice chat · ${durationSeconds}s`, true);
@@ -1179,10 +1440,15 @@ export class VoiceSession extends EventEmitter {
  * Configuration options for {@link VoiceDictationSession}.
  */
 export interface VoiceDictationOptions {
+  /**
+   * Transcribes through the local `agy` program and its login, without a
+   * Gemini API key. Cannot be combined with `liveOptions` or `liveClient`.
+   */
+  agy?: AgyDictationClientOptions;
   /** Gemini Live connection options (ignored if a pre-built `liveClient` is provided). */
   liveOptions?: GeminiLiveClientOptions;
   /** Optional pre-constructed {@link GeminiLiveClient} instance. */
-  liveClient?: GeminiLiveClient;
+  liveClient?: LiveVoiceClient;
   /** Optional `agy mic-serve` client or address (`host:port`) for loopback audio input. */
   micServe?: AgyMicServeClient | string;
 }
@@ -1197,9 +1463,11 @@ export interface VoiceDictationOptions {
  * - `"transcript"` (`{ delta: string; text: string; finished: boolean }`): Incremental and accumulated draft text.
  * - `"done"` (`string`): Final trimmed dictated draft returned by {@link stop}.
  * - `"discarded"` (): Session aborted and draft cleared by {@link discard}.
+ * - `"error"` (`Error`): The connection failed or closed while recording. Emitted only if there is a listener.
  */
 export class VoiceDictationSession extends EventEmitter {
-  private readonly liveClient: GeminiLiveClient;
+  private readonly liveClient: LiveVoiceClient;
+  private readonly agyClient: AgyDictationClient | null;
   private readonly micClient: AgyMicServeClient | null;
   private _draftText = "";
   private _active = false;
@@ -1208,11 +1476,17 @@ export class VoiceDictationSession extends EventEmitter {
    * Creates a new one-way voice dictation session configured for silent input
    * audio transcription.
    *
-   * @param options - Gemini Live options/client and optional `agy mic-serve` source.
+   * @param options - `agy` or Gemini Live options, and optional `agy mic-serve` source.
+   * @throws {Error} If `agy` is combined with `liveOptions` or `liveClient`.
    */
   constructor(options: VoiceDictationOptions = {}) {
     super();
+    if (options.agy && (options.liveOptions || options.liveClient)) {
+      throw new Error("VoiceDictationSession: `agy` cannot be combined with `liveOptions` or `liveClient`.");
+    }
+    this.agyClient = options.agy ? new AgyDictationClient(options.agy) : null;
     this.liveClient =
+      this.agyClient ??
       options.liveClient ??
       new GeminiLiveClient({
         responseModalities: ["TEXT"],
@@ -1230,9 +1504,16 @@ export class VoiceDictationSession extends EventEmitter {
 
     this.liveClient.on(
       "inputTranscription",
-      ({ text, finished }: { text: string; finished: boolean }) => {
+      ({ text, finished, key }: LiveTranscription) => {
         const chunk = text.trim();
         if (!chunk) return;
+        if (key !== undefined) {
+          // `text` is the whole draft so far.
+          const delta = chunk.startsWith(this._draftText) ? chunk.slice(this._draftText.length) : chunk;
+          this._draftText = chunk;
+          this.emit("transcript", { delta, text: chunk, finished });
+          return;
+        }
         // Avoid double spaces across pauses (matches CLI 1.5.28 fix)
         this._draftText = this._draftText
           ? `${this._draftText.trimEnd()} ${chunk}`
@@ -1241,9 +1522,20 @@ export class VoiceDictationSession extends EventEmitter {
       },
     );
 
+    this.liveClient.on("error", (err: Error) => this.reportError(err));
+    this.liveClient.on("close", () => {
+      if (!this._active) return;
+      this._active = false;
+      this.reportError(new Error("The dictation connection closed while recording."));
+    });
+
     if (this.micClient) {
       this.micClient.on("audio", (pcm: Buffer) => this.pushAudioPcm(pcm));
     }
+  }
+
+  private reportError(err: Error): void {
+    if (this.listenerCount("error") > 0) this.emit("error", err);
   }
 
   /**
@@ -1302,14 +1594,16 @@ export class VoiceDictationSession extends EventEmitter {
   async stop(): Promise<string> {
     this._active = false;
     try {
-      if (this.liveClient.isConnected) {
+      if (this.agyClient) {
+        await this.agyClient.finish();
+      } else if (this.liveClient.isConnected) {
         this.liveClient.sendAudioStreamEnd();
       }
     } catch {
       // ignore flush errors on closing stream
     }
     this.micClient?.close();
-    this.liveClient.close();
+    await this.liveClient.close();
     const finalDraft = this._draftText.trim();
     this.emit("done", finalDraft);
     return finalDraft;
@@ -1323,7 +1617,7 @@ export class VoiceDictationSession extends EventEmitter {
     this._active = false;
     this._draftText = "";
     this.micClient?.close();
-    this.liveClient.close();
+    void this.liveClient.close();
     this.emit("discarded");
   }
 }

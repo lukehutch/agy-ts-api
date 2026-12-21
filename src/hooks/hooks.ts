@@ -485,7 +485,7 @@ export function postTurn(fn: HookDataCallback<string, void>): PostTurnHook {
  * @example
  * ```ts
  * const toolGuard = hooks.preToolCallDecide((toolCall) => {
- *   if (toolCall.name === "run_command" && String(toolCall.args.command).includes("rm -rf")) {
+ *   if (toolCall.name === "run_command" && String(toolCall.args.CommandLine).includes("rm -rf")) {
  *     return new HookResult({ allow: false, message: "Destructive command blocked." });
  *   }
  *   return new HookResult({ allow: true });

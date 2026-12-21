@@ -17,5 +17,8 @@ export * from "./audio-codec.js";
 export * from "./mic-serve-client.js";
 export * from "./ephemeral-token.js";
 export * from "./gemini-live-client.js";
+export * from "./live-voice-client.js";
+export * from "./agy-voice-client.js";
+export * from "./agy-dictation-client.js";
 export * from "./voice-session.js";
 export * from "./webrtc-voice-gateway.js";
