@@ -35,6 +35,10 @@ export interface LiveVoiceClient extends EventEmitter {
   connect(): Promise<void>;
   /** Sends microphone audio. */
   sendAudioPcm(pcm: Uint8Array | Buffer, mimeType?: string): void;
+  /** Marks the start of user speech when using client-side VAD (`activityStart`). */
+  sendActivityStart?(): void;
+  /** Marks the end of user speech when using client-side VAD (`activityEnd`). */
+  sendActivityEnd?(): void;
   /** Tells the server that no more audio follows. */
   sendAudioStreamEnd(): void;
   /** Sends text to the voice model. */

@@ -14,6 +14,7 @@
 export * from "./types.js";
 export * from "./voice-safety.js";
 export * from "./audio-codec.js";
+export * from "./vad.js";
 export * from "./mic-serve-client.js";
 export * from "./ephemeral-token.js";
 export * from "./gemini-live-client.js";

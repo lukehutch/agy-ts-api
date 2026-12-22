@@ -52,6 +52,50 @@ export interface GeminiLiveFunctionResponse {
   response: Record<string, unknown>;
 }
 
+/** Start-of-speech sensitivity for Gemini Live server-side automatic VAD. */
+export type GeminiLiveStartSensitivity =
+  | "START_SENSITIVITY_UNSPECIFIED"
+  | "START_SENSITIVITY_HIGH"
+  | "START_SENSITIVITY_LOW";
+
+/** End-of-speech sensitivity for Gemini Live server-side automatic VAD. */
+export type GeminiLiveEndSensitivity =
+  | "END_SENSITIVITY_UNSPECIFIED"
+  | "END_SENSITIVITY_HIGH"
+  | "END_SENSITIVITY_LOW";
+
+/** How Gemini Live handles incoming user speech while the model is generating. */
+export type GeminiLiveActivityHandling =
+  | "ACTIVITY_HANDLING_UNSPECIFIED"
+  | "START_OF_ACTIVITY_INTERRUPTS"
+  | "NO_INTERRUPTION";
+
+/** Which realtime input audio is retained inside Gemini Live turn history. */
+export type GeminiLiveTurnCoverage =
+  | "TURN_COVERAGE_UNSPECIFIED"
+  | "TURN_INCLUDES_ONLY_ACTIVITY"
+  | "TURN_INCLUDES_ALL_INPUT";
+
+/** Server-side automatic voice activity detection settings in `setup.realtimeInputConfig`. */
+export interface GeminiLiveAutomaticActivityDetection {
+  /**
+   * Set to `true` when using client-side VAD with explicit `activityStart` / `activityEnd`
+   * signals so silent stretches are never streamed or billed.
+   */
+  disabled?: boolean;
+  startOfSpeechSensitivity?: GeminiLiveStartSensitivity;
+  prefixPaddingMs?: number;
+  endOfSpeechSensitivity?: GeminiLiveEndSensitivity;
+  silenceDurationMs?: number;
+}
+
+/** Realtime input activity & turn-coverage configuration sent in Gemini Live `setup`. */
+export interface GeminiLiveRealtimeInputConfig {
+  automaticActivityDetection?: GeminiLiveAutomaticActivityDetection;
+  activityHandling?: GeminiLiveActivityHandling;
+  turnCoverage?: GeminiLiveTurnCoverage;
+}
+
 /**
  * Configuration options for {@link GeminiLiveClient}.
  */
@@ -76,6 +120,12 @@ export interface GeminiLiveClientOptions {
   enableInputAudioTranscription?: boolean;
   /** Whether to request transcription of outbound model audio (default `true`). */
   enableOutputAudioTranscription?: boolean;
+  /**
+   * Realtime input VAD & turn-coverage settings sent in `setup.realtimeInputConfig`.
+   * `turnCoverage` defaults to `"TURN_INCLUDES_ONLY_ACTIVITY"` so silent stretches
+   * do not accumulate in turn history.
+   */
+  realtimeInputConfig?: GeminiLiveRealtimeInputConfig;
   /** Optional custom WebSocket factory (used in unit tests or proxied environments). */
   webSocketFactory?: (url: string, headers: Record<string, string>) => WebSocket;
 }
@@ -129,6 +179,11 @@ export class GeminiLiveClient extends EventEmitter {
    */
   get isSetupComplete(): boolean {
     return this._isSetupComplete;
+  }
+
+  /** Configured `realtimeInputConfig` (if any) passed to this client. */
+  get realtimeInputConfig(): GeminiLiveRealtimeInputConfig | undefined {
+    return this.options.realtimeInputConfig;
   }
 
   /**
@@ -312,6 +367,11 @@ export class GeminiLiveClient extends EventEmitter {
       setup.outputAudioTranscription = {};
     }
 
+    setup.realtimeInputConfig = {
+      turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+      ...this.options.realtimeInputConfig,
+    };
+
     return { setup };
   }
 
@@ -329,6 +389,34 @@ export class GeminiLiveClient extends EventEmitter {
           mimeType,
           data: Buffer.from(pcmData).toString("base64"),
         },
+      },
+    });
+  }
+
+  /**
+   * Marks the start of user speech (`realtimeInput.activityStart: {}`) when using
+   * client-side VAD (`realtimeInputConfig.automaticActivityDetection.disabled = true`).
+   *
+   * @throws {Error} If the WebSocket is not currently open.
+   */
+  sendActivityStart(): void {
+    this.sendRaw({
+      realtimeInput: {
+        activityStart: {},
+      },
+    });
+  }
+
+  /**
+   * Marks the end of user speech (`realtimeInput.activityEnd: {}`) when using
+   * client-side VAD (`realtimeInputConfig.automaticActivityDetection.disabled = true`).
+   *
+   * @throws {Error} If the WebSocket is not currently open.
+   */
+  sendActivityEnd(): void {
+    this.sendRaw({
+      realtimeInput: {
+        activityEnd: {},
       },
     });
   }

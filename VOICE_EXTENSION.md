@@ -67,7 +67,8 @@ This interface is not documented by Google and can change in any release.
 ### 2.2 Implementation
 
 All of this is implemented directly in `@lukehutch/agy-ts-api/voice`:
-- `GeminiLiveClient` (`src/voice/gemini-live-client.ts`)
+- `GeminiLiveClient` (`src/voice/gemini-live-client.ts`) — supports `realtimeInputConfig`, `sendActivityStart()`, `sendActivityEnd()`, and `sendAudioStreamEnd()`.
+- `PcmVoiceActivityDetector` (`src/voice/vad.ts`) — zero-dependency client-side VAD (adaptive noise floor, 240 ms pre-roll ring buffer, onset debouncing, 700 ms silence hangover) that eliminates Gemini Live audio-token billing for silence by default (`mode: "client_vad"` with `automaticActivityDetection.disabled = true` and `turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY"`, or `mode: "pause_stream"` with `audioStreamEnd: true`).
 - `AgyVoiceClient` & `AgyDictationClient` (`src/voice/agy-voice-client.ts`, `src/voice/agy-dictation-client.ts`)
 - `AgyMicServeClient` + `pcm16ToWav` (`src/voice/mic-serve-client.ts`)
 - `classifyVoiceApprovalSafety` (`src/voice/voice-safety.ts`)

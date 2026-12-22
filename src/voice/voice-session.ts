@@ -47,11 +47,13 @@ import {
 import { AgyDictationClient, type AgyDictationClientOptions } from "./agy-dictation-client.js";
 import { AgyVoiceClient, type AgyVoiceClientOptions } from "./agy-voice-client.js";
 import { extractSpokenRequest } from "./agy-voice-wire.js";
+import { GEMINI_INPUT_SAMPLE_RATE, parsePcmSampleRate } from "./audio-codec.js";
 import {
   GeminiLiveClient,
   GeminiLiveClientOptions,
   GeminiLiveFunctionCall,
   GeminiLiveFunctionDeclaration,
+  GeminiLiveRealtimeInputConfig,
 } from "./gemini-live-client.js";
 import type { LiveTranscription, LiveVoiceClient } from "./live-voice-client.js";
 import {
@@ -70,6 +72,12 @@ import {
   VoiceSettings,
   VoiceTranscriptEntry,
 } from "./types.js";
+import {
+  PcmVoiceActivityDetector,
+  type VoiceSilenceSuppressionMode,
+  type VoiceSilenceSuppressionOptions,
+  type VoiceVadStats,
+} from "./vad.js";
 import { classifyVoiceApprovalSafety } from "./voice-safety.js";
 
 /**
@@ -249,6 +257,14 @@ export interface VoiceSessionOptions {
   audioClipBufferSeconds?: number;
   /** Optional app-specific low-latency voice tools exposed alongside the 7 bridge tools. */
   customTools?: VoiceCustomTool[];
+  /**
+   * Client-side VAD & silence suppression settings to avoid Gemini Live silence billing.
+   * Defaults to `{ mode: "client_vad" }` for `GeminiLiveClient` sessions (disabling server-side
+   * automatic VAD, wrapping detected speech in `activityStart`/`activityEnd`, setting
+   * `turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY"`, and sending 0 bytes during silence/mute),
+   * and `{ mode: "off" }` for `agy --hub` sessions (whose `jetski-voice-proto` requires continuous PCM).
+   */
+  silenceSuppression?: VoiceSilenceSuppressionOptions;
 }
 
 /** Internal promise record tracking a pending voice/on-screen permission approval. */
@@ -340,6 +356,8 @@ export class VoiceSession extends EventEmitter {
   private readonly micClient: AgyMicServeClient | null;
   private readonly settings: VoiceSettings;
   private readonly maxClipBytes: number;
+  private readonly vad: PcmVoiceActivityDetector | null;
+  private readonly _silenceSuppressionMode: VoiceSilenceSuppressionMode;
 
   private _state: VoiceCallState = "disconnected";
   private _micMuted = false;
@@ -394,6 +412,48 @@ export class VoiceSession extends EventEmitter {
     }
 
     this.agyClient = options.agy ? this.createAgyClient(options.agy, options.settings) : null;
+
+    // Resolve silence suppression mode:
+    // - `agy --hub` (`jetski-voice-proto`) requires continuous PCM -> default `"off"`.
+    // - `GeminiLiveClient` bills audio tokens for streamed silence -> default `"client_vad"`
+    //   (or `"pause_stream"` if caller explicitly forced server-side automatic VAD on or supplied a custom client without `sendActivityStart`).
+    const userRic = options.liveOptions?.realtimeInputConfig;
+    let effectiveMode: VoiceSilenceSuppressionMode;
+    if (options.silenceSuppression?.mode) {
+      effectiveMode = options.silenceSuppression.mode;
+    } else if (this.agyClient) {
+      effectiveMode = "off";
+    } else if (userRic?.automaticActivityDetection?.disabled === false) {
+      effectiveMode = "pause_stream";
+    } else if (options.liveClient && typeof options.liveClient.sendActivityStart !== "function") {
+      effectiveMode = "pause_stream";
+    } else {
+      effectiveMode = "client_vad";
+    }
+    this._silenceSuppressionMode = effectiveMode;
+    this.vad =
+      effectiveMode !== "off"
+        ? new PcmVoiceActivityDetector({
+            ...options.silenceSuppression,
+            mode: effectiveMode,
+          })
+        : null;
+
+    const mergedRealtimeInputConfig: GeminiLiveRealtimeInputConfig =
+      effectiveMode === "client_vad"
+        ? {
+            turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+            ...userRic,
+            automaticActivityDetection: {
+              ...userRic?.automaticActivityDetection,
+              disabled: true,
+            },
+          }
+        : {
+            turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+            ...userRic,
+          };
+
     this.liveClient =
       this.agyClient ??
       options.liveClient ??
@@ -405,6 +465,7 @@ export class VoiceSession extends EventEmitter {
           ...extraDecls,
         ],
         ...options.liveOptions,
+        realtimeInputConfig: mergedRealtimeInputConfig,
       });
 
     this.micClient =
@@ -538,10 +599,53 @@ export class VoiceSession extends EventEmitter {
     this.emit(event.type, event);
   }
 
+  /** Active silence-suppression mode (`"client_vad"`, `"pause_stream"`, or `"off"`). */
+  get silenceSuppressionMode(): VoiceSilenceSuppressionMode {
+    return this._silenceSuppressionMode;
+  }
+
+  /** Returns cumulative client-side VAD silence-suppression stats, or `null` when mode is `"off"`. */
+  getSilenceSuppressionStats(): VoiceVadStats | null {
+    return this.vad ? this.vad.getStats() : null;
+  }
+
+  /** Flushes any open client-side VAD speech segment cleanly (emitting `activityEnd` or `audioStreamEnd`). */
+  private flushVad(): void {
+    if (!this.vad) return;
+    const flushed = this.vad.flush();
+    if (!this.liveClient.isConnected) return;
+    try {
+      if (flushed.sendActivityEnd) {
+        if (typeof this.liveClient.sendActivityEnd === "function") {
+          this.liveClient.sendActivityEnd();
+        } else {
+          this.liveClient.sendAudioStreamEnd();
+        }
+      } else if (flushed.sendAudioStreamEnd) {
+        this.liveClient.sendAudioStreamEnd();
+      }
+    } catch {
+      // ignore transient socket close while flushing
+    }
+  }
+
+  /** Appends a forwarded user PCM chunk to the rolling audio clip buffer used by `include_audio_clip`. */
+  private recordUserPcmChunk(buf: Buffer): void {
+    this._recentUserPcmChunks.push(buf);
+    this._recentUserPcmBytes += buf.length;
+    while (this._recentUserPcmBytes > this.maxClipBytes && this._recentUserPcmChunks.length > 0) {
+      const dropped = this._recentUserPcmChunks.shift()!;
+      this._recentUserPcmBytes -= dropped.length;
+    }
+  }
+
   /** Updates `_state` and emits a `"state"` event when the state actually changes. */
   private setState(state: VoiceCallState): void {
     if (this._state === state) return;
     this._state = state;
+    if (state === "speaking" && !this.settings.fullDuplex) {
+      this.flushVad();
+    }
     this.emitEvent({ type: "state", state });
   }
 
@@ -802,10 +906,12 @@ export class VoiceSession extends EventEmitter {
    * Feeds raw 16 kHz 16-bit mono PCM audio from a microphone (browser WebSocket,
    * WebRTC gateway, Node audio capture, or `agy mic-serve`) into Gemini Live.
    *
-   * When muted or while the agent is speaking in half-duplex mode
-   * (`!settings.fullDuplex`), transmits zeroed silence frames of matching length
-   * to prevent echo feedback. Otherwise appends the chunk to the rolling audio
-   * clip buffer used when `submit_task` attaches a WAV clip.
+   * When silence suppression is active (default `"client_vad"` for `GeminiLiveClient`),
+   * idle silence, muted audio, and half-duplex speaker windows transmit **zero bytes**
+   * (flushing `activityEnd` / `audioStreamEnd` immediately when active speech ends),
+   * avoiding Gemini Live audio-token billing for silence. For `agy --hub` sessions (or
+   * when `silenceSuppression.mode === "off"`), muted/half-duplex frames transmit zeroed
+   * silence to keep the continuous stream alive.
    *
    * @param pcm - Raw mono PCM16 audio chunk bytes.
    * @param mimeType - Audio MIME type including sample rate (default `"audio/pcm;rate=16000"`).
@@ -818,19 +924,42 @@ export class VoiceSession extends EventEmitter {
     // unless `fullDuplex` is enabled (matching CLI `/voice duplex on`).
     const suppressForHalfDuplex = !this.settings.fullDuplex && this._state === "speaking";
     if (this._micMuted || suppressForHalfDuplex) {
+      if (this.vad) {
+        this.flushVad();
+        return;
+      }
       const silence = Buffer.alloc(buf.length);
       this.liveClient.sendAudioPcm(silence, mimeType);
       return;
     }
 
-    this._recentUserPcmChunks.push(buf);
-    this._recentUserPcmBytes += buf.length;
-    while (this._recentUserPcmBytes > this.maxClipBytes && this._recentUserPcmChunks.length > 0) {
-      const dropped = this._recentUserPcmChunks.shift()!;
-      this._recentUserPcmBytes -= dropped.length;
+    if (!this.vad) {
+      this.recordUserPcmChunk(buf);
+      this.liveClient.sendAudioPcm(buf, mimeType);
+      return;
     }
 
-    this.liveClient.sendAudioPcm(buf, mimeType);
+    const sampleRate = parsePcmSampleRate(mimeType, GEMINI_INPUT_SAMPLE_RATE);
+    const decision = this.vad.processPcm16(buf, sampleRate);
+
+    if (decision.sendActivityStart) {
+      this.liveClient.sendActivityStart?.();
+    }
+
+    for (const chunk of decision.chunksToSend) {
+      this.recordUserPcmChunk(chunk);
+      this.liveClient.sendAudioPcm(chunk, mimeType);
+    }
+
+    if (decision.sendActivityEnd) {
+      if (typeof this.liveClient.sendActivityEnd === "function") {
+        this.liveClient.sendActivityEnd();
+      } else {
+        this.liveClient.sendAudioStreamEnd();
+      }
+    } else if (decision.sendAudioStreamEnd) {
+      this.liveClient.sendAudioStreamEnd();
+    }
   }
 
   /**
@@ -840,6 +969,7 @@ export class VoiceSession extends EventEmitter {
    * @param text - Typed user message text.
    */
   sendTextMessage(text: string): void {
+    this.flushVad();
     this.appendTranscript("user", text, true);
     if (this.liveClient.isConnected) {
       this.liveClient.sendClientText(text, true);
@@ -847,12 +977,16 @@ export class VoiceSession extends EventEmitter {
   }
 
   /**
-   * Mutes or unmutes inbound microphone audio (replacing frames with silence when muted).
+   * Mutes or unmutes inbound microphone audio. With silence suppression active,
+   * muting immediately flushes any open speech segment and stops streaming audio.
    *
    * @param muted - `true` to mute the microphone, `false` to unmute.
    */
   setMicMuted(muted: boolean): void {
     this._micMuted = muted;
+    if (muted) {
+      this.flushVad();
+    }
   }
 
   /**
@@ -1397,6 +1531,7 @@ export class VoiceSession extends EventEmitter {
   async stop(): Promise<void> {
     this.stopProgressTimer();
     this._progressUpdatesEnabled = false;
+    this.flushVad();
 
     // Deny any unresolved pending voice approvals/questions cleanly
     for (const [id, entry] of this._pendingApprovals.entries()) {
@@ -1451,6 +1586,12 @@ export interface VoiceDictationOptions {
   liveClient?: LiveVoiceClient;
   /** Optional `agy mic-serve` client or address (`host:port`) for loopback audio input. */
   micServe?: AgyMicServeClient | string;
+  /**
+   * Silence suppression settings for Gemini Live dictation (defaults to `"pause_stream"`
+   * with `turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY"` so pauses during dictation do not
+   * stream silent audio tokens). Ignored when `agy` is used.
+   */
+  silenceSuppression?: VoiceSilenceSuppressionOptions;
 }
 
 /**
@@ -1469,6 +1610,7 @@ export class VoiceDictationSession extends EventEmitter {
   private readonly liveClient: LiveVoiceClient;
   private readonly agyClient: AgyDictationClient | null;
   private readonly micClient: AgyMicServeClient | null;
+  private readonly vad: PcmVoiceActivityDetector | null;
   private _draftText = "";
   private _active = false;
 
@@ -1485,6 +1627,32 @@ export class VoiceDictationSession extends EventEmitter {
       throw new Error("VoiceDictationSession: `agy` cannot be combined with `liveOptions` or `liveClient`.");
     }
     this.agyClient = options.agy ? new AgyDictationClient(options.agy) : null;
+    const effectiveMode: VoiceSilenceSuppressionMode = this.agyClient
+      ? "off"
+      : (options.silenceSuppression?.mode ?? "pause_stream");
+    this.vad =
+      effectiveMode !== "off"
+        ? new PcmVoiceActivityDetector({
+            ...options.silenceSuppression,
+            mode: effectiveMode,
+          })
+        : null;
+    const userRic = options.liveOptions?.realtimeInputConfig;
+    const mergedRic: GeminiLiveRealtimeInputConfig =
+      effectiveMode === "client_vad"
+        ? {
+            turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+            ...userRic,
+            automaticActivityDetection: {
+              ...userRic?.automaticActivityDetection,
+              disabled: true,
+            },
+          }
+        : {
+            turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+            ...userRic,
+          };
+
     this.liveClient =
       this.agyClient ??
       options.liveClient ??
@@ -1495,6 +1663,7 @@ export class VoiceDictationSession extends EventEmitter {
         systemInstruction:
           "You are a silent transcription sink. Do not reply unless explicitly asked.",
         ...options.liveOptions,
+        realtimeInputConfig: mergedRic,
       });
 
     this.micClient =
@@ -1575,14 +1744,30 @@ export class VoiceDictationSession extends EventEmitter {
 
   /**
    * Feeds a raw 16 kHz mono PCM16 audio chunk into the active dictation stream.
-   * Ignored when not recording or disconnected.
+   * Silent stretches are suppressed locally when silence suppression is enabled.
    *
    * @param pcm - Raw mono PCM16 audio bytes.
    * @param mimeType - Audio MIME type including sample rate (default `"audio/pcm;rate=16000"`).
    */
   pushAudioPcm(pcm: Uint8Array | Buffer, mimeType = MIC_SERVE_MIME_TYPE): void {
     if (!this._active || !this.liveClient.isConnected) return;
-    this.liveClient.sendAudioPcm(pcm, mimeType);
+    if (!this.vad) {
+      this.liveClient.sendAudioPcm(pcm, mimeType);
+      return;
+    }
+    const sampleRate = parsePcmSampleRate(mimeType, GEMINI_INPUT_SAMPLE_RATE);
+    const decision = this.vad.processPcm16(pcm, sampleRate);
+    if (decision.sendActivityStart) {
+      this.liveClient.sendActivityStart?.();
+    }
+    for (const chunk of decision.chunksToSend) {
+      this.liveClient.sendAudioPcm(chunk, mimeType);
+    }
+    if (decision.sendActivityEnd) {
+      this.liveClient.sendActivityEnd?.();
+    } else if (decision.sendAudioStreamEnd) {
+      this.liveClient.sendAudioStreamEnd();
+    }
   }
 
   /**
@@ -1597,11 +1782,17 @@ export class VoiceDictationSession extends EventEmitter {
       if (this.agyClient) {
         await this.agyClient.finish();
       } else if (this.liveClient.isConnected) {
-        this.liveClient.sendAudioStreamEnd();
+        const flushed = this.vad?.flush();
+        if (flushed?.sendActivityEnd) {
+          this.liveClient.sendActivityEnd?.();
+        } else {
+          this.liveClient.sendAudioStreamEnd();
+        }
       }
     } catch {
       // ignore flush errors on closing stream
     }
+    this.vad?.reset();
     this.micClient?.close();
     await this.liveClient.close();
     const finalDraft = this._draftText.trim();
@@ -1616,6 +1807,7 @@ export class VoiceDictationSession extends EventEmitter {
   discard(): void {
     this._active = false;
     this._draftText = "";
+    this.vad?.reset();
     this.micClient?.close();
     void this.liveClient.close();
     this.emit("discarded");

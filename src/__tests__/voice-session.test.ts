@@ -168,8 +168,12 @@ describe("VoiceSession & VoiceDictationSession over Gemini Live WebSocket", () =
     await session.start();
     expect(session.state).toBe("listening");
 
-    // Verify setup sent all 7 Antigravity Voice bridge function declarations
+    // Verify setup sent all 7 Antigravity Voice bridge function declarations AND zero-silence client VAD config
     const setupMsg = clientFrames.find((f) => f.setup);
+    expect(setupMsg.setup.realtimeInputConfig).toEqual({
+      turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+      automaticActivityDetection: { disabled: true },
+    });
     const declNames = setupMsg.setup.tools[0].functionDeclarations.map((d: any) => d.name);
     expect(declNames).toEqual(
       expect.arrayContaining([
@@ -183,10 +187,21 @@ describe("VoiceSession & VoiceDictationSession over Gemini Live WebSocket", () =
       ]),
     );
 
-    // Push spoken PCM audio while listening -> forwarded intact
-    session.pushAudioPcm(Buffer.from([0x11, 0x22, 0x33, 0x44]));
+    // Build an 80 ms speech frame (16 kHz PCM16, 440 Hz tone @ amp 8000 -> RMS ~0.17)
+    const makeSpeechFrame = (durationMs: number, amp = 8000): Buffer => {
+      const n = Math.round((16_000 * durationMs) / 1000);
+      const b = Buffer.alloc(n * 2);
+      for (let i = 0; i < n; i++) {
+        b.writeInt16LE(Math.round(amp * Math.sin((2 * Math.PI * 440 * i) / 16_000)), i * 2);
+      }
+      return b;
+    };
 
-    // Simulate agent speaking -> half-duplex mutes outgoing mic to silence
+    const speechChunk = makeSpeechFrame(80);
+    // Push spoken PCM audio while listening -> activityStart + audio forwarded intact
+    session.pushAudioPcm(speechChunk);
+
+    // Simulate agent speaking -> half-duplex immediately flushes activityEnd & suppresses subsequent mic audio (0 silence bytes!)
     liveServerWs.send(
       JSON.stringify({
         serverContent: {
@@ -200,17 +215,17 @@ describe("VoiceSession & VoiceDictationSession over Gemini Live WebSocket", () =
     );
     await new Promise((r) => setTimeout(r, 30));
     expect(session.state).toBe("speaking");
-    session.pushAudioPcm(Buffer.from([0x77, 0x88, 0x99, 0xaa]));
+    session.pushAudioPcm(makeSpeechFrame(80, 9000));
     await new Promise((r) => setTimeout(r, 20));
 
+    const activityStarts = clientFrames.filter((f) => f.realtimeInput?.activityStart);
+    const activityEnds = clientFrames.filter((f) => f.realtimeInput?.activityEnd);
     const audioInputs = clientFrames.filter((f) => f.realtimeInput?.audio);
-    expect(Buffer.from(audioInputs[0].realtimeInput.audio.data, "base64")).toEqual(
-      Buffer.from([0x11, 0x22, 0x33, 0x44]),
-    );
-    // Second frame was silenced due to half-duplex while speaking
-    expect(Buffer.from(audioInputs[1].realtimeInput.audio.data, "base64")).toEqual(
-      Buffer.from([0x00, 0x00, 0x00, 0x00]),
-    );
+    expect(activityStarts).toHaveLength(1);
+    expect(activityEnds).toHaveLength(1);
+    // Only the spoken frame while listening was streamed; ZERO silent frames were sent while speaking!
+    expect(audioInputs).toHaveLength(1);
+    expect(Buffer.from(audioInputs[0].realtimeInput.audio.data, "base64")).toEqual(speechChunk);
 
     // Simulate Gemini Live invoking submit_task with include_audio_clip: true
     liveServerWs.send(
@@ -335,5 +350,109 @@ describe("VoiceSession & VoiceDictationSession over Gemini Live WebSocket", () =
 
     const finalDraft = await dictation.stop();
     expect(finalDraft).toBe("Check the build logs");
+  });
+
+  it("suppresses silence completely with client_vad (activityStart/activityEnd + pre-roll) and pause_stream (audioStreamEnd)", async () => {
+    const makeFrame = (durationMs: number, amp: number): Buffer => {
+      const n = Math.round((16_000 * durationMs) / 1000);
+      const b = Buffer.alloc(n * 2);
+      if (amp > 0) {
+        for (let i = 0; i < n; i++) {
+          b.writeInt16LE(Math.round(amp * Math.sin((2 * Math.PI * 440 * i) / 16_000)), i * 2);
+        }
+      }
+      return b;
+    };
+
+    // 1. Direct PcmVoiceActivityDetector unit verification
+    const vad = new voice.PcmVoiceActivityDetector({
+      mode: "client_vad",
+      minSpeechMs: 60,
+      preSpeechPaddingMs: 60,
+      silenceHangoverMs: 100,
+    });
+    // 2 seconds of silence (100 x 20 ms frames) -> 0 bytes forwarded!
+    for (let i = 0; i < 100; i++) {
+      const r = vad.processPcm16(makeFrame(20, 0), 16_000);
+      expect(r.sendActivityStart).toBe(false);
+      expect(r.chunksToSend).toHaveLength(0);
+      expect(r.sendActivityEnd).toBe(false);
+    }
+    expect(vad.getStats().bytesForwarded).toBe(0);
+    expect(vad.getStats().framesSuppressed).toBe(100);
+
+    // Single 20 ms transient click (< 60 ms minSpeechMs) followed by silence -> rejected!
+    const click = vad.processPcm16(makeFrame(20, 12_000), 16_000);
+    expect(click.sendActivityStart).toBe(false);
+    expect(click.chunksToSend).toHaveLength(0);
+    const afterClick = vad.processPcm16(makeFrame(20, 0), 16_000);
+    expect(afterClick.chunksToSend).toHaveLength(0);
+
+    // Sustained 60 ms speech (3 x 20 ms) -> triggers activityStart + flushes pre-roll + onset!
+    expect(vad.processPcm16(makeFrame(20, 10_000), 16_000).chunksToSend).toHaveLength(0);
+    expect(vad.processPcm16(makeFrame(20, 10_000), 16_000).chunksToSend).toHaveLength(0);
+    const onset = vad.processPcm16(makeFrame(20, 10_000), 16_000);
+    expect(onset.sendActivityStart).toBe(true);
+    expect(onset.chunksToSend.length).toBeGreaterThanOrEqual(4); // pre-roll + 3 onset frames
+    expect(vad.isSpeechActive).toBe(true);
+
+    // Hangover (5 x 20 ms = 100 ms silence): frames 1..4 forwarded, frame 5 emits activityEnd!
+    for (let i = 0; i < 4; i++) {
+      const h = vad.processPcm16(makeFrame(20, 0), 16_000);
+      expect(h.sendActivityEnd).toBe(false);
+      expect(h.chunksToSend).toHaveLength(1);
+    }
+    const end = vad.processPcm16(makeFrame(20, 0), 16_000);
+    expect(end.sendActivityEnd).toBe(true);
+    expect(end.chunksToSend).toHaveLength(0);
+    expect(vad.isSpeechActive).toBe(false);
+
+    // Post-hangover silence -> 0 frames sent again
+    expect(vad.processPcm16(makeFrame(20, 0), 16_000).chunksToSend).toHaveLength(0);
+
+    // 2. End-to-end VoiceSession in pause_stream mode (server VAD enabled + audioStreamEnd on silence/mute)
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    servers.push(wss);
+    await new Promise<void>((r) => wss.once("listening", r));
+    const port = (wss.address() as { port: number }).port;
+
+    const frames: any[] = [];
+    wss.once("connection", (ws) => {
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8"));
+        frames.push(msg);
+        if (msg.setup) ws.send(JSON.stringify({ setupComplete: {} }));
+      });
+    });
+
+    const conv = new Conversation(new StubConversationConnection());
+    const pauseSess = new voice.VoiceSession({
+      target: conv,
+      liveOptions: { wsUrl: `ws://127.0.0.1:${port}` },
+      silenceSuppression: { mode: "pause_stream", minSpeechMs: 40, silenceHangoverMs: 60 },
+    });
+    await pauseSess.start();
+
+    const setup = frames.find((f) => f.setup);
+    expect(setup.setup.realtimeInputConfig.turnCoverage).toBe("TURN_INCLUDES_ONLY_ACTIVITY");
+    expect(setup.setup.realtimeInputConfig.automaticActivityDetection?.disabled).toBeUndefined();
+
+    // Pure silence sends zero audio frames
+    for (let i = 0; i < 10; i++) pauseSess.pushAudioPcm(makeFrame(20, 0));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(frames.filter((f) => f.realtimeInput?.audio)).toHaveLength(0);
+
+    // Speech sends audio; muting immediately emits audioStreamEnd and sends 0 muted silence frames
+    pauseSess.pushAudioPcm(makeFrame(60, 10_000));
+    pauseSess.setMicMuted(true);
+    pauseSess.pushAudioPcm(makeFrame(60, 10_000));
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(frames.filter((f) => f.realtimeInput?.audio).length).toBeGreaterThanOrEqual(1);
+    expect(frames.filter((f) => f.realtimeInput?.audioStreamEnd === true)).toHaveLength(1);
+    expect(frames.filter((f) => f.realtimeInput?.activityStart)).toHaveLength(0);
+    expect(pauseSess.getSilenceSuppressionStats()!.bytesSuppressed).toBeGreaterThan(0);
+
+    await pauseSess.stop();
   });
 });

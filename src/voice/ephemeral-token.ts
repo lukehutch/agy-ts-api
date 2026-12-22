@@ -12,6 +12,7 @@
 import {
   DEFAULT_GEMINI_LIVE_MODEL,
   GeminiLiveFunctionDeclaration,
+  GeminiLiveRealtimeInputConfig,
 } from "./gemini-live-client.js";
 
 /** Official Gemini API `v1alpha` REST endpoint for creating ephemeral auth tokens. */
@@ -43,6 +44,13 @@ export interface EphemeralTokenRequestOptions {
   systemInstruction?: string;
   /** Optional function declarations locked into the token's Live session tools. */
   functionDeclarations?: GeminiLiveFunctionDeclaration[];
+  /**
+   * Optional realtime input VAD & turn-coverage settings locked into `bidiGenerateContentSetup`.
+   * Defaults to `{ turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY" }` when omitted; pass
+   * `{ automaticActivityDetection: { disabled: true }, turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY" }`
+   * for client-side VAD zero-silence billing.
+   */
+  realtimeInputConfig?: GeminiLiveRealtimeInputConfig;
   /** Number of allowed Live sessions for this token (default `1`). */
   uses?: number;
   /** Lifetime of the active session in minutes, clamped to `[1, 60]` (default `30`). */
@@ -129,6 +137,10 @@ export async function mintGeminiLiveEphemeralToken(
     },
     inputAudioTranscription: {},
     outputAudioTranscription: {},
+    realtimeInputConfig: {
+      turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+      ...options.realtimeInputConfig,
+    },
   };
 
   if (options.systemInstruction) {

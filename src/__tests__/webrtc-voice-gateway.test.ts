@@ -134,6 +134,10 @@ describe("mintGeminiLiveEphemeralToken", () => {
       voiceName: "Aoede",
       systemInstruction: "Be a concise voice assistant.",
       functionDeclarations: voice.VOICE_BRIDGE_FUNCTION_DECLARATIONS,
+      realtimeInputConfig: {
+        automaticActivityDetection: { disabled: true },
+        turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+      },
       fetchFn: mockFetch,
     });
 
@@ -141,6 +145,10 @@ describe("mintGeminiLiveEphemeralToken", () => {
     expect(capturedBody.uses).toBe(1);
     const setup = capturedBody.bidiGenerateContentSetup as Record<string, unknown>;
     expect(setup.model).toBe("models/gemini-2.5-flash-native-audio-preview-12-2025");
+    expect(setup.realtimeInputConfig).toEqual({
+      automaticActivityDetection: { disabled: true },
+      turnCoverage: "TURN_INCLUDES_ONLY_ACTIVITY",
+    });
     expect(res.token).toBe("auth_tokens/ephemeral-test-token-123");
     expect(res.wsUrl).toContain("BidiGenerateContentConstrained?access_token=auth_tokens%2Fephemeral-test-token-123");
     expect(res.wsUrl).not.toContain("SUPER_SECRET_SERVER_KEY");
