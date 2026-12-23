@@ -23,6 +23,7 @@ import {
   resolveActiveTools,
 } from "./connections/connection.js";
 import { Conversation } from "./conversation/conversation.js";
+import { PromptQueueSession, type PromptQueueSessionOptions } from "./conversation/prompt-queue.js";
 import { HookRunner } from "./hooks/hook-runner.js";
 import { ToolContext } from "./tools/tool-context.js";
 import { ToolRunner } from "./tools/tool-runner.js";
@@ -531,6 +532,15 @@ export class Agent {
       throw new Error("Agent session not started. Call await agent.start() or Agent.start(...).");
     }
     return this._conversation;
+  }
+
+  /**
+   * Creates a {@link PromptQueueSession} bound to this started agent's conversation
+   * so callers can enqueue multiple prompts to execute sequentially as turns inside
+   * a single continuous multi-turn session.
+   */
+  createPromptQueue(options?: PromptQueueSessionOptions): PromptQueueSession {
+    return PromptQueueSession.fromAgent(this, options);
   }
 
   /**

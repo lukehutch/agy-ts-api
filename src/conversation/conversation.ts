@@ -8,6 +8,7 @@
  */
 
 import { Connection, ConnectionStrategy } from "../connections/connection.js";
+import { PromptQueueSession, type PromptQueueSessionOptions } from "./prompt-queue.js";
 import {
   AntigravityCancelledError,
   AntigravityExecutionError,
@@ -464,6 +465,15 @@ export class Conversation {
    */
   async waitForWakeup(timeoutSeconds = 300): Promise<boolean> {
     return await this._connection.waitForWakeup(timeoutSeconds);
+  }
+
+  /**
+   * Creates a {@link PromptQueueSession} bound to this conversation so callers can
+   * enqueue multiple prompts and drain them strictly in sequence as consecutive turns
+   * inside this single multi-turn session.
+   */
+  createPromptQueue(options?: PromptQueueSessionOptions): PromptQueueSession {
+    return PromptQueueSession.fromConversation(this, options);
   }
 
   /**

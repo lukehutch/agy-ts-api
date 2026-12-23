@@ -51,7 +51,7 @@ This SDK was built strictly from documented, publicly available specifications, 
 
 ## 2. Features Not in the Official Python SDK
 
-In addition to 100% parity with `google-antigravity` Python `v0.1.24`, this TypeScript SDK adds **14 capabilities** not yet present in the official Python SDK:
+In addition to 100% parity with `google-antigravity` Python `v0.1.24`, this TypeScript SDK adds **15 capabilities** not yet present in the official Python SDK:
 
 | # | Capability | Python SDK `v0.1.24` | `@lukehutch/agy-ts-api` (TypeScript) |
 | --- | --- | --- | --- |
@@ -69,6 +69,7 @@ In addition to 100% parity with `google-antigravity` Python `v0.1.24`, this Type
 | 12 | **TypeScript-Native Zod Tool Inference & `await using`** | Python decorators / `async with` | Compile-time argument inference via `defineTool({ parameters: z.object(...) })` and TC39 Explicit Resource Management (`Symbol.asyncDispose`) on `Agent`, `Conversation`, `ConnectionStrategy`, and `VoiceSession`. |
 | 13 | **Voice With the `agy` Login (No API Key)** | Missing | `VoiceSession({ agy: {...} })`, `VoiceDictationSession({ agy: {...} })`, `AgyVoiceClient`, `AgyDictationClient` — live voice and dictation through a local `agy --hub` server, which connects to Google with the account `agy` is logged in to. |
 | 14 | **The Whole `agy` Backend API** | Missing | `AgyHub` — typed calls to all 430 methods of `agy` 1.6.1's `LanguageServerService`, and `AgyHubAgentConfig`, which runs an `Agent` on that server with custom tools, MCP servers, skills, hooks and policies. |
+| 15 | **Multi-Turn Sequential Prompt Queue (`PromptQueueSession`)** | Missing | `PromptQueueSession` (`conversation.createPromptQueue()` / `agent.createPromptQueue()` / `PromptQueueSession.fromHubConversation()`) — enqueues multiple prompts and drains them strictly sequentially as consecutive turns within a single multi-turn session until empty, with handles, streaming callbacks, cancellation, error isolation, and `waitForDrain()`. |
 
 ---
 

@@ -103,8 +103,21 @@ export { OpusAudioTranscoder, linearResamplePcm16 } from "./voice/audio-codec.js
 /** Custom tool authoring and execution primitives. */
 export { ToolContext } from "./tools/tool-context.js";
 export { defineTool, ToolRunner, ToolWithSchema } from "./tools/tool-runner.js";
-/** Layer 2 stateful conversation session class. */
+/** Layer 2 stateful conversation session class and multi-turn sequential prompt queue. */
 export { Conversation } from "./conversation/conversation.js";
+export { PromptQueueSession } from "./conversation/prompt-queue.js";
+export type {
+  EnqueuedPromptOptions,
+  PromptQueueSessionOptions,
+  PromptQueueSnapshot,
+  QueuedPromptHandle,
+  QueuedPromptResult,
+  QueuedPromptSnapshot,
+  QueuedPromptStatus,
+  SequentialTurnContext,
+  SequentialTurnOutput,
+  SequentialTurnRunner,
+} from "./conversation/prompt-queue.js";
 
 /** Re-exported canonical types, enums, media primitives, responses, and errors. */
 export {
